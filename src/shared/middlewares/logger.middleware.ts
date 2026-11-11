@@ -1,10 +1,11 @@
 import { createLogger, withTraceId } from '../logging/logger';
 import { errorResponse } from '../utils/responseFormatter.util';
-import { Request, Response, NextFunction } from 'express';
+import { Response, NextFunction } from 'express';
+import { AuthenticatedRequest } from '../interfaces/authenticated-request.interface';
 
 const logger = createLogger('request-logger');
 
-const requestLogger = (req: Request, res: Response, next: NextFunction) => {
+const requestLogger = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   const startAt = process.hrtime.bigint();
   const userId = req.user?.id || req.user?._id || 'anonymous';
 
@@ -51,11 +52,16 @@ const requestLogger = (req: Request, res: Response, next: NextFunction) => {
   });
 };
 
-const notFoundHandler = (req: Request, res: Response) => {
+const notFoundHandler = (req: AuthenticatedRequest, res: Response) => {
   return errorResponse(res, 404, 'Route not found');
 };
 
-const errorHandler = (err: unknown, req: Request, res: Response, _next: NextFunction) => {
+const errorHandler = (
+  err: unknown,
+  req: AuthenticatedRequest,
+  res: Response,
+  _next: NextFunction
+) => {
   const error = err instanceof Error ? err : new Error(String(err));
   const status =
     typeof err === 'object' && err !== null && 'status' in err && typeof err.status === 'number'

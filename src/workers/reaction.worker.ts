@@ -1,15 +1,15 @@
-import dotenv from "dotenv";
-import mongoose from "mongoose";
-import logger from "../shared/utils/logger.util";
-import { connectToDatabase } from "../config/database";
-import { kafka, producer } from "../infrastructure/kafka/config/kafka.config";
-import Reaction from "../models/reaction.model";
-import Quote from "../models/quote.model";
+import dotenv from 'dotenv';
+import mongoose from 'mongoose';
+import logger from '../shared/utils/logger.util';
+import { connectToDatabase } from '../config/database';
+import { kafka, producer } from '../infrastructure/kafka/config/kafka.config';
+import Reaction, { REACTION_TYPES, ReactionType } from '../models/reaction.model';
+import Quote from '../models/quote.model';
 
 dotenv.config();
 
-const DLQ_TOPIC = "reaction-events-dlq";
-const consumer = kafka.consumer({ groupId: "reaction-persistence-group" });
+const DLQ_TOPIC = 'reaction-events-dlq';
+const consumer = kafka.consumer({ groupId: 'reaction-persistence-group' });
 
 interface MessageMeta {
   topic: string;
@@ -26,16 +26,19 @@ interface MessageMeta {
 interface ReactionPayload {
   userId: string;
   quoteId: string;
-  type: string;
+  type: ReactionType;
   action: string;
-  oldType?: string;
+  oldType?: ReactionType;
 }
+
+const isReactionType = (value: unknown): value is ReactionType =>
+  typeof value === 'string' && REACTION_TYPES.some(reactionType => reactionType === value);
 
 const buildMessageMeta = (
   topic: string,
   partition: number,
   message: any,
-  payload: ReactionPayload,
+  payload: ReactionPayload
 ): MessageMeta => ({
   topic,
   partition,
@@ -52,73 +55,71 @@ const runReactionWorker = async (): Promise<void> => {
   await connectToDatabase();
   await consumer.connect();
   await producer.connect();
-  await consumer.subscribe({ topic: "reaction-events", fromBeginning: false });
+  await consumer.subscribe({ topic: 'reaction-events', fromBeginning: false });
 
-  logger.info("Reaction consumer worker started", {
-    service: "reaction-worker",
-    groupId: "reaction-persistence-group",
-    topic: "reaction-events",
+  logger.info('Reaction consumer worker started', {
+    service: 'reaction-worker',
+    groupId: 'reaction-persistence-group',
+    topic: 'reaction-events',
   });
 
   await consumer.run({
     eachMessage: async ({ topic, partition, message }) => {
-      const payload: ReactionPayload = JSON.parse(
-        message.value?.toString() || "{}",
-      );
+      const payload: ReactionPayload = JSON.parse(message.value?.toString() || '{}');
       const meta = buildMessageMeta(topic, partition, message, payload);
 
-      logger.info("Kafka reaction event received", meta);
+      logger.info('Kafka reaction event received', meta);
 
       if (meta.replayedAt) {
-        logger.debug("Processing replayed Kafka message", meta);
+        logger.debug('Processing replayed Kafka message', meta);
       }
 
       try {
+        if (
+          !isReactionType(payload.type) ||
+          (payload.action === 'updated' && !isReactionType(payload.oldType))
+        ) {
+          throw new Error('Reaction event contains an unsupported reaction type');
+        }
+
         const userObjId = new mongoose.Types.ObjectId(payload.userId);
         const quoteObjId = new mongoose.Types.ObjectId(payload.quoteId);
 
-        if (payload.action === "added") {
+        if (payload.action === 'added') {
           const existing = await Reaction.findOneAndUpdate(
             { user: userObjId, quote: quoteObjId },
             { type: payload.type },
-            { upsert: true, new: false },
+            { upsert: true, new: false }
           );
 
           if (!existing) {
             const update: any = { [`reactions.${payload.type}`]: 1 };
-            if (payload.type === "like") update.likes = 1;
 
             await Quote.findByIdAndUpdate(quoteObjId, { $inc: update });
-            logger.info("Processed reaction added event", {
+            logger.info('Processed reaction added event', {
               ...meta,
-              result: "added",
+              result: 'added',
               type: payload.type,
             });
           }
-        } else if (payload.action === "updated") {
+        } else if (payload.action === 'updated') {
           const update: any = {
             [`reactions.${payload.oldType}`]: -1,
             [`reactions.${payload.type}`]: 1,
           };
 
-          if (payload.oldType === "like") update.likes = -1;
-          if (payload.type === "like") update.likes = 1;
-
           await Promise.all([
-            Reaction.updateOne(
-              { user: userObjId, quote: quoteObjId },
-              { type: payload.type },
-            ),
+            Reaction.updateOne({ user: userObjId, quote: quoteObjId }, { type: payload.type }),
             Quote.findByIdAndUpdate(quoteObjId, { $inc: update }),
           ]);
 
-          logger.info("Processed reaction updated event", {
+          logger.info('Processed reaction updated event', {
             ...meta,
-            result: "updated",
+            result: 'updated',
             oldType: payload.oldType,
             type: payload.type,
           });
-        } else if (payload.action === "removed") {
+        } else if (payload.action === 'removed') {
           const deleted = await Reaction.findOneAndDelete({
             user: userObjId,
             quote: quoteObjId,
@@ -126,19 +127,18 @@ const runReactionWorker = async (): Promise<void> => {
 
           if (deleted) {
             const update: any = { [`reactions.${payload.type}`]: -1 };
-            if (payload.type === "like") update.likes = -1;
 
             await Quote.findByIdAndUpdate(quoteObjId, { $inc: update });
-            logger.info("Processed reaction removed event", {
+            logger.info('Processed reaction removed event', {
               ...meta,
-              result: "removed",
+              result: 'removed',
             });
           }
         } else {
-          logger.warn("Received unsupported reaction action", meta);
+          logger.warn('Received unsupported reaction action', meta);
         }
       } catch (err: any) {
-        logger.error("Kafka reaction processing failed, sending to DLQ", {
+        logger.error('Kafka reaction processing failed, sending to DLQ', {
           ...meta,
           error: err,
         });
@@ -151,9 +151,9 @@ const runReactionWorker = async (): Promise<void> => {
               value: message.value,
               headers: {
                 error: err.message,
-                stack: err.stack || "",
+                stack: err.stack || '',
                 timestamp: Date.now().toString(),
-                isRetry: "true",
+                isRetry: 'true',
               },
             },
           ],
@@ -164,6 +164,6 @@ const runReactionWorker = async (): Promise<void> => {
 };
 
 runReactionWorker().catch((err: Error) => {
-  logger.error("Reaction worker failed to start", { error: err });
+  logger.error('Reaction worker failed to start', { error: err });
   process.exit(1);
 });

@@ -1,11 +1,8 @@
-import mongoose, { Schema, Document } from "mongoose";
+import mongoose, { Schema, Document } from 'mongoose';
 
-type ReactionType =
-  | "like"
-  | "inspriring"
-  | "thoughtful"
-  | "realatable"
-  | "eye-opening";
+const REACTION_TYPES = ['insightful', 'empowering', 'resonant', 'artistic', 'clap'] as const;
+
+type ReactionType = (typeof REACTION_TYPES)[number];
 
 interface IReaction extends Document {
   quote: mongoose.Types.ObjectId;
@@ -15,11 +12,11 @@ interface IReaction extends Document {
 }
 
 const ReactionSchema = new Schema<IReaction>({
-  quote: { type: Schema.Types.ObjectId, ref: "Quote", required: true },
-  user: { type: Schema.Types.ObjectId, ref: "User", required: true },
+  quote: { type: Schema.Types.ObjectId, ref: 'Quote', required: true },
+  user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   type: {
     type: String,
-    enum: ["like", "inspriring", "thoughtful", "realatable", "eye-opening"],
+    enum: REACTION_TYPES,
     required: true,
   },
   createdAt: { type: Date, default: Date.now },
@@ -27,9 +24,9 @@ const ReactionSchema = new Schema<IReaction>({
 
 ReactionSchema.index({ quote: 1, user: 1 }, { unique: true });
 ReactionSchema.index({ quote: 1, user: 1, createdAt: -1 });
-ReactionSchema.index({ quote: 1, type: 1, createdAt: -1 });
-ReactionSchema.index({ quote: 1, createdAt: -1 });
+ReactionSchema.index({ quote: 1, type: 1, createdAt: -1, _id: -1 });
+ReactionSchema.index({ quote: 1, createdAt: -1, _id: -1 });
 
-const Reaction = mongoose.model<IReaction>("Reaction", ReactionSchema);
+const Reaction = mongoose.model<IReaction>('Reaction', ReactionSchema);
 export default Reaction;
-export { ReactionSchema, IReaction, ReactionType };
+export { ReactionSchema, IReaction, ReactionType, REACTION_TYPES };

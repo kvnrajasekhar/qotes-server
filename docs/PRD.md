@@ -139,7 +139,7 @@ Qotes replaces generic "likes" with precise emotional reactions:
 
 #### 3.2.3 Technical Implementation
 
-- **Reaction Types**: Stored as enum: `like`, `inspriring`, `thoughtful`, `realatable`, `eye-opening`
+- **Reaction Types**: Stored as enum: `insightful`, `empowering`, `resonant`, `artistic`, `clap`
 - **Atomic Counters**: Redis-based counters with Lua scripts for thread-safe increments
 - **Read-Repair Strategy**: Cache misses trigger MongoDB aggregation for counter hydration
 - **Idempotent Operations**: Reaction toggles designed for safe retry in distributed systems

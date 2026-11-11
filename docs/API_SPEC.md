@@ -873,10 +873,12 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 ```typescript
 {
-  type: 'like' | 'inspriring' | 'thoughtful' | 'realatable' | 'eye-opening';
-  action: 'add' | 'remove' | 'update';
+  type: 'insightful' | 'empowering' | 'resonant' | 'artistic' | 'clap';
 }
 ```
+
+The endpoint toggles the authenticated user's reaction: selecting the current
+type removes it, while selecting another type switches the existing reaction.
 
 **Success Response (200)**:
 
@@ -887,7 +889,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
   "message": "Reaction updated successfully",
   "data": {
     "quoteId": "507f1f77bcf86cd799439011",
-    "userReaction": "inspriring",
+    "userReaction": "insightful",
     "breakdown": {
       "insightful": 12,
       "empowering": 19,
@@ -932,8 +934,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
       "artistic": 2,
       "clap": 2
     },
-    "total": 42,
-    "userReaction": "inspriring" // Only present if authenticated
+    "total": 42
   }
 }
 ```
@@ -952,9 +953,9 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 ```typescript
 {
-  type?: string;      // Optional, filter by reaction type
-  cursor?: string;    // Optional, pagination cursor
-  limit?: number;    // Optional, default 20, max 100
+  type?: 'insightful' | 'empowering' | 'resonant' | 'artistic' | 'clap';
+  cursor?: string;    // Optional, opaque cursor from the previous page
+  limit?: number;     // Optional, default 20, range 1-100
 }
 ```
 
@@ -971,12 +972,12 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
         "_id": "507f1f77bcf86cd799439012",
         "username": "stevejobs",
         "avatarUrl": "https://cdn.qotes.com/avatars/stevejobs.jpg",
-        "type": "inspriring",
+        "type": "insightful",
         "reactedAt": "2026-09-25T10:35:00.000Z"
       }
     ],
     "pagination": {
-      "cursor": "eyJpZCI6IjUwN2YxZjc3YmNmODZjZDc5OTQzOTAxMiIsInJlYWN0ZWRBdCI6IjIwMjYtMDktMjVUMTA6MzU6MDAuMDAwWiJ9",
+      "nextCursor": "eyJjcmVhdGVkQXQiOiIyMDI2LTA5LTI1VDEwOjM1OjAwLjAwMFoiLCJfaWQiOiI1MDdmMWY3N2JjZjg2Y2Q3OTk0MzkwMTIifQ==",
       "hasMore": true,
       "total": 42
     }
@@ -1820,7 +1821,7 @@ type WebhookEvent =
   "data": {
     "quoteId": "507f1f77bcf86cd799439011",
     "userId": "507f1f77bcf86cd799439012",
-    "reactionType": "inspriring"
+    "reactionType": "insightful"
   }
 }
 ```

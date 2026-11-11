@@ -35,7 +35,7 @@ Other indexes support feed queries (`createdAt:-1`, `_id:-1`), category browsing
 
 ### Reaction (`reaction.model.ts`)
 
-`quote` + `user` + `type`, unique compound index preventing duplicate reactions per user per quote. Reaction types: `like`, `inspriring`, `thoughtful`, `realatable`, `eye-opening` — **note the typos are in the actual enum values** (`inspriring`, `realatable`), not just display strings. These are stored values; renaming them is a breaking change to existing data, not just a copy fix. Flagging so it isn't "fixed" accidentally during migration without a data-migration step.
+`quote` + `user` + `type`, unique compound index preventing duplicate reactions per user per quote. Current reaction types: `insightful`, `empowering`, `resonant`, `artistic`, and `clap`. Existing records with the former values need an explicit data migration before legacy values can be removed or remapped.
 
 ### Comment (`comment.model.ts`)
 
