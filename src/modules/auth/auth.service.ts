@@ -10,6 +10,7 @@ import { Model } from 'mongoose';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { promises as fs } from 'fs';
+import { randomUUID } from 'crypto';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import type { Producer } from 'kafkajs';
@@ -46,17 +47,13 @@ export class AuthService {
     const isValidPassword = await bcrypt.compare(password, user.password);
     if (!isValidPassword) return null;
 
-    const REFRESH_SECRET = this.configService.get('REFRESH_SECRET');
-
     const payload = {
       userId: user._id,
       username: user.username,
     };
 
     const accessToken = this.jwtService.sign(payload, { expiresIn: '25m' });
-    const refreshToken = jwt.sign({ userId: user._id }, REFRESH_SECRET || '', {
-      expiresIn: '7d',
-    });
+    const refreshToken = this.signRefreshToken(user._id.toString());
 
     await this.saveRefreshToken(user._id.toString(), refreshToken);
 
@@ -126,14 +123,18 @@ export class AuthService {
       }
 
       return savedUser;
-    } catch (error: any) {
+    } catch (error: unknown) {
       // Clean up file if error occurs
       if (filePath) {
         await fs.unlink(filePath).catch(() => {});
       }
 
-      console.error('CRITICAL ERROR inside saveUser:', error?.message || error);
-      throw new InternalServerErrorException(error?.message || 'Failed to create user account');
+      const message = error instanceof Error ? error.message : 'Failed to create user account';
+      console.error(
+        'CRITICAL ERROR inside saveUser:',
+        error instanceof Error ? error.message : error
+      );
+      throw new InternalServerErrorException(message);
     }
   }
 
@@ -190,12 +191,26 @@ export class AuthService {
       throw new UnauthorizedException('User not found');
     }
 
+    if (user.isBanned) {
+      throw new UnauthorizedException('User account is suspended');
+    }
+
     const newAccessToken = this.jwtService.sign(
       { userId: user._id, username: user.username },
       { expiresIn: '15m' }
     );
+    const newRefreshToken = this.signRefreshToken(user._id.toString());
 
-    return { accessToken: newAccessToken };
+    await this.saveRefreshToken(user._id.toString(), newRefreshToken);
+
+    return { accessToken: newAccessToken, refreshToken: newRefreshToken };
+  }
+
+  private signRefreshToken(userId: string): string {
+    const refreshSecret = this.configService.get('REFRESH_SECRET');
+    return jwt.sign({ userId, jti: randomUUID() }, refreshSecret || '', {
+      expiresIn: '7d',
+    });
   }
 
   async generateResetTokenAndSendEmail(email: string) {

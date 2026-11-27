@@ -9,6 +9,7 @@ import {
   HttpCode,
   HttpStatus,
   UseInterceptors,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
@@ -19,6 +20,14 @@ import { AuthService } from './auth.service';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
+import {
+  ClientPlatform,
+  LoginDto,
+  LoginResponseData,
+  LogoutDto,
+  RefreshResponseData,
+  RefreshTokenDto,
+} from './dto/auth.dto';
 import bcrypt from 'bcryptjs';
 
 // Multer configuration for file uploads
@@ -44,33 +53,69 @@ const multerConfig = {
 export class AuthController {
   constructor(private authService: AuthService) {}
 
-  @Post('login')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
-  @HttpCode(HttpStatus.OK)
-  async login(@Req() req: AuthenticatedRequest, @Res() res: Response) {
-    const { identifier, password } = req.body;
+  private getClientPlatform(req: AuthenticatedRequest): ClientPlatform {
+    const raw = req.headers?.['x-client-platform'];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    return typeof value === 'string' && value.trim().toLowerCase() === 'native' ? 'native' : 'web';
+  }
 
-    const result = await this.authService.login(identifier, password);
-
-    if (!result) {
-      throw new Error('Invalid credentials');
+  private extractRefreshToken(req: AuthenticatedRequest, bodyToken?: string): string | undefined {
+    const cookieToken = req.cookies?.refreshToken;
+    if (typeof cookieToken === 'string' && cookieToken.trim().length > 0) {
+      return cookieToken;
     }
 
-    res.cookie('refreshToken', result.refreshToken, {
+    if (typeof bodyToken === 'string' && bodyToken.trim().length > 0) {
+      return bodyToken;
+    }
+
+    const headerToken = req.headers?.['x-refresh-token'];
+    const rawHeaderToken = Array.isArray(headerToken) ? headerToken[0] : headerToken;
+    if (typeof rawHeaderToken === 'string' && rawHeaderToken.trim().length > 0) {
+      return rawHeaderToken;
+    }
+
+    return undefined;
+  }
+
+  private setRefreshTokenCookie(res: Response, refreshToken: string): void {
+    res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
+  }
 
-    return res.status(HttpStatus.OK).json({
+  @Post('login')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async login(
+    @Req() req: AuthenticatedRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: LoginDto
+  ) {
+    const { identifier, password } = body;
+
+    const result = await this.authService.login(identifier, password);
+
+    if (!result) {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+
+    this.setRefreshTokenCookie(res, result.refreshToken);
+
+    const data: LoginResponseData = {
+      accessToken: result.accessToken,
+      userId: result.userId,
+      ...(this.getClientPlatform(req) === 'native' ? { refreshToken: result.refreshToken } : {}),
+    };
+
+    return {
       success: true,
       statusCode: HttpStatus.OK,
       message: 'Login successful',
-      data: {
-        accessToken: result.accessToken,
-        userId: result.userId,
-      },
-    });
+      data,
+    };
   }
 
   @Post('signup')
@@ -108,39 +153,55 @@ export class AuthController {
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  async logout(@Req() req: AuthenticatedRequest, @Res() res: Response) {
-    const refreshToken = req.cookies?.refreshToken;
+  async logout(
+    @Req() req: AuthenticatedRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body?: LogoutDto
+  ) {
+    const refreshToken = this.extractRefreshToken(req, body?.refreshToken);
 
     if (refreshToken) {
       await this.authService.deleteRefreshToken(refreshToken);
     }
 
     res.clearCookie('refreshToken');
-    return res.status(HttpStatus.OK).json({
+    return {
       success: true,
       statusCode: HttpStatus.OK,
       message: 'Logged out successfully',
       data: {},
-    });
+    };
   }
 
   @Post('refresh')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  async refresh(@Req() req: AuthenticatedRequest) {
-    const refreshToken = req.cookies?.refreshToken;
+  async refresh(
+    @Req() req: AuthenticatedRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body?: RefreshTokenDto
+  ) {
+    const refreshToken = this.extractRefreshToken(req, body?.refreshToken);
 
     if (!refreshToken) {
-      throw new Error('Refresh token not found');
+      throw new UnauthorizedException('Refresh token not found');
     }
 
-    const { accessToken } = await this.authService.refreshAccessToken(refreshToken);
+    const { accessToken, refreshToken: rotatedRefreshToken } =
+      await this.authService.refreshAccessToken(refreshToken);
+
+    this.setRefreshTokenCookie(res, rotatedRefreshToken);
+
+    const data: RefreshResponseData = {
+      accessToken,
+      ...(this.getClientPlatform(req) === 'native' ? { refreshToken: rotatedRefreshToken } : {}),
+    };
 
     return {
       success: true,
       statusCode: HttpStatus.OK,
       message: 'Token refreshed successfully',
-      data: { accessToken },
+      data,
     };
   }
 
