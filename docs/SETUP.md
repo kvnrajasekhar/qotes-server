@@ -74,6 +74,8 @@
 
 ### 2.1 Docker Compose Configuration
 
+This Compose example starts standalone MongoDB. Use Atlas or a local replica set to exercise bookmark, safety, and account-deletion transactions.
+
 Create `docker-compose.yml` in the project root:
 
 ```yaml
@@ -266,7 +268,6 @@ PASSWORD=your-email-password-or-app-specific-password
 # App Settings
 SOCKET_CORS_ORIGIN=http://localhost:8081
 NOTIFICATIONS_ENABLED=true
-IMAGE_GENERATION_ENABLED=true
 
 # Kafka Configuration
 ENABLE_KAFKA=true
@@ -300,7 +301,6 @@ EXPO_PUBLIC_APP_ENV=development
 
 # Feature Flags
 EXPO_PUBLIC_ENABLE_NOTIFICATIONS=true
-EXPO_PUBLIC_ENABLE_IMAGE_GENERATION=true
 EXPO_PUBLIC_ENABLE_ANALYTICS=false
 
 # Social Configuration
@@ -424,12 +424,6 @@ npm run worker:reaction
 
 ```bash
 npm run worker:cache
-```
-
-**Image generation worker**:
-
-```bash
-npm run worker:image
 ```
 
 **Notification worker**:
@@ -1149,6 +1143,17 @@ docker-compose -f docker-compose.prod.yml up -d
 # Apply Kubernetes manifests
 kubectl apply -f k8s/
 ```
+
+---
+
+### Bookmark and account lifecycle rollout
+
+Use a MongoDB replica set or Atlas deployment for these transactions.
+Before serving bookmark writes, ensure MongoDB has built the
+`one_default_collection_per_owner` partial unique index on `collections`
+and the unique `{ collectionId: 1, quoteId: 1 }` index on `collectionitems`.
+If historical data contains duplicate defaults, consolidate their saved items
+into one default per owner before creating the index.
 
 ---
 

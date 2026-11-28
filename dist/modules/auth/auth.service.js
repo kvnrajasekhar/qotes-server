@@ -22,6 +22,7 @@ const mongoose_2 = require("mongoose");
 const jwt_1 = require("@nestjs/jwt");
 const config_1 = require("@nestjs/config");
 const fs_1 = require("fs");
+const crypto_1 = require("crypto");
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const forgotPasswordMailer_1 = require("../../infrastructure/mailer/forgotPasswordMailer");
@@ -49,16 +50,18 @@ let AuthService = class AuthService {
         const isValidPassword = await bcryptjs_1.default.compare(password, user.password);
         if (!isValidPassword)
             return null;
-        const REFRESH_SECRET = this.configService.get('REFRESH_SECRET');
         const payload = {
             userId: user._id,
             username: user.username,
         };
         const accessToken = this.jwtService.sign(payload, { expiresIn: '25m' });
-        const refreshToken = jsonwebtoken_1.default.sign({ userId: user._id }, REFRESH_SECRET || '', {
-            expiresIn: '7d',
-        });
-        await this.saveRefreshToken(user._id.toString(), refreshToken);
+        const refreshToken = this.signRefreshToken(user._id.toString());
+        const userId = user._id.toString();
+        await this.saveRefreshToken(userId, refreshToken);
+        if (!await this.userModel.exists({ _id: userId, isBanned: { $ne: true } })) {
+            await this.deleteRefreshToken(refreshToken);
+            return null;
+        }
         try {
             await this.kafkaProducer.send({
                 topic: 'auth-events',
@@ -113,8 +116,9 @@ let AuthService = class AuthService {
             if (filePath) {
                 await fs_1.promises.unlink(filePath).catch(() => { });
             }
-            console.error('CRITICAL ERROR inside saveUser:', error?.message || error);
-            throw new common_1.InternalServerErrorException(error?.message || 'Failed to create user account');
+            const message = error instanceof Error ? error.message : 'Failed to create user account';
+            console.error('CRITICAL ERROR inside saveUser:', error instanceof Error ? error.message : error);
+            throw new common_1.InternalServerErrorException(message);
         }
     }
     async saveRefreshToken(userId, token) {
@@ -160,8 +164,21 @@ let AuthService = class AuthService {
         if (!user) {
             throw new common_1.UnauthorizedException('User not found');
         }
+        if (user.isBanned) {
+            throw new common_1.UnauthorizedException('User account is suspended');
+        }
         const newAccessToken = this.jwtService.sign({ userId: user._id, username: user.username }, { expiresIn: '15m' });
-        return { accessToken: newAccessToken };
+        const newRefreshToken = this.signRefreshToken(user._id.toString());
+        const rotated = await this.tokenModel.updateOne({ userId, refreshToken }, { $set: { refreshToken: newRefreshToken, createdAt: new Date() } });
+        if (!rotated.matchedCount)
+            throw new common_1.UnauthorizedException('Invalid refresh token state');
+        return { accessToken: newAccessToken, refreshToken: newRefreshToken };
+    }
+    signRefreshToken(userId) {
+        const refreshSecret = this.configService.get('REFRESH_SECRET');
+        return jsonwebtoken_1.default.sign({ userId, jti: (0, crypto_1.randomUUID)() }, refreshSecret || '', {
+            expiresIn: '7d',
+        });
     }
     async generateResetTokenAndSendEmail(email) {
         const user = await this.userModel.findOne({ email }).select('+password');

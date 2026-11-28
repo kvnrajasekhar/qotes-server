@@ -16,8 +16,8 @@ import { CacheInvalidationService } from '../../infrastructure/cache/cache-inval
 @Injectable()
 export class SearchService {
   constructor(
-    @InjectModel(User.name) private userModel: Model<IUser>,
-    @InjectModel(Quote.name) private quoteModel: Model<IQuote>,
+    @InjectModel(User.modelName) private userModel: Model<IUser>,
+    @InjectModel(Quote.modelName) private quoteModel: Model<IQuote>,
     private readonly searchCache: SearchCacheService,
     private readonly cacheInvalidation: CacheInvalidationService
   ) {}
@@ -34,12 +34,12 @@ export class SearchService {
     if (!query || !query.trim()) {
       return {
         users: [],
-        pagination: { nextCursor: null, hasMore: false },
+        pagination: { cursor: null, hasMore: false },
       };
     }
 
     // Use cache for user search results
-    return await this.searchCache.getUserSearchResults(query, async () => {
+    const search = async () => {
       const escaped = query.replace(/[*+?^${}()|[\]\\]/g, '\\$&');
       const exactRegex = new RegExp(`^${escaped}$`, 'i');
       const prefixRegex = new RegExp(`^${escaped}`, 'i');
@@ -122,7 +122,9 @@ export class SearchService {
         users: data,
         pagination,
       };
-    });
+    };
+
+    return cursor ? search() : this.searchCache.getUserSearchResults(query + ':' + limit, search);
   }
 
   async searchGlobal({
@@ -134,7 +136,7 @@ export class SearchService {
     if (!query || !query.trim()) {
       return {
         results: { users: [], quotes: [], hashtags: [] },
-        pagination: { nextCursor: null, hasMore: false },
+        pagination: { cursor: null, hasMore: false },
       };
     }
 
@@ -148,7 +150,7 @@ export class SearchService {
       hashtags: [],
     };
 
-    const nextCursor: Record<string, unknown> = {};
+    const cursors: Record<string, unknown> = {};
 
     if (type === 'all' || type === 'users') {
       const userResult = await this.searchUsers({
@@ -158,12 +160,12 @@ export class SearchService {
       });
 
       results.users = userResult.users;
-      nextCursor.users = userResult.pagination.nextCursor;
+      cursors.users = userResult.pagination.cursor;
     }
 
     if (type === 'all' || type === 'quotes') {
       // Use cache for quote search results
-      results.quotes = await this.searchCache.getQuoteSearchResults(query, async () => {
+      const searchQuotes = async () => {
         const quoteQuery: Record<string, unknown> = {
           isHiddenBySystem: false,
           $or: [{ text: containsRegex }, { hashtags: prefixRegex }],
@@ -175,6 +177,7 @@ export class SearchService {
 
         const quotes = await this.quoteModel
           .find(quoteQuery)
+          .select('-imageUrl')
           .sort({ createdAt: -1 })
           .limit(limit + 1)
           .populate('creator', 'username avatarUrl')
@@ -186,9 +189,13 @@ export class SearchService {
           ['createdAt']
         );
 
-        nextCursor.quotes = quotePagination.nextCursor;
-        return quoteData;
-      });
+        return { quotes: quoteData, pagination: quotePagination };
+      };
+      const quotePage = cursor?.quotes
+        ? await searchQuotes()
+        : await this.searchCache.getQuoteSearchResults(query + ':' + limit, searchQuotes);
+      cursors.quotes = quotePage.pagination.cursor;
+      results.quotes = quotePage.quotes;
     }
 
     if (type === 'all' || type === 'hashtags') {
@@ -213,8 +220,8 @@ export class SearchService {
     return {
       results,
       pagination: {
-        nextCursor,
-        hasMore: Object.values(nextCursor).some(Boolean),
+        cursor: cursors,
+        hasMore: Object.values(cursors).some(Boolean),
       },
     };
   }

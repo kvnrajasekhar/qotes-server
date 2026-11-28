@@ -29,7 +29,7 @@ async function bootstrap() {
     app.enableCors({
         origin: (process.env.CORS_ORIGINS || 'http://localhost:8081')
             .split(',')
-            .map((origin) => origin.trim())
+            .map(origin => origin.trim())
             .filter(Boolean),
         credentials: true,
         methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],

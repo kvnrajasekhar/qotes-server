@@ -1,0 +1,197 @@
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model, Types } from 'mongoose';
+import { IUser } from '../../models/user.model';
+import { IQuote } from '../../models/quote.model';
+import { IFollow } from '../../models/follow.model';
+import { ICollectionItem } from '../../models/collectionItem.model';
+import { IReaction, REACTION_TYPES } from '../../models/reaction.model';
+import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
+import { CloudinaryService } from '../../infrastructure/media/cloudinary.service';
+import { getIO } from '../notifications/notification.socket';
+
+@Injectable()
+export class AccountDeletionService {
+  private readonly logger = new Logger(AccountDeletionService.name);
+
+  constructor(
+    @InjectModel('User') private readonly users: Model<IUser>,
+    @Inject('CLOUDINARY_SERVICE') private readonly media: CloudinaryService,
+    private readonly cache: CacheInvalidationService
+  ) {}
+
+  async delete(userId: string) {
+    const db = this.users.db;
+    const quotes = db.model<IQuote>('Quote');
+    const follows = db.model<IFollow>('Follow');
+    const items = db.model<ICollectionItem>('CollectionItem');
+    const reactions = db.model<IReaction>('Reaction');
+    const collections = db.model('Collection');
+    const comments = db.model('Comment');
+    const id = new Types.ObjectId(userId);
+
+    const removed = await db.transaction(async session => {
+      const user = await this.users
+        .findOneAndDelete({ _id: id }, { session })
+        .select('avatarUrl')
+        .lean();
+      if (!user) throw new NotFoundException('User not found');
+
+      const affectedFollows = { $or: [{ follower: id }, { following: id }] };
+      const edges = await follows
+        .find(affectedFollows)
+        .select('follower following')
+        .session(session)
+        .lean();
+      if (edges.length) {
+        await this.users.bulkWrite(
+          edges.map(edge => {
+            const outgoing = String(edge.follower) === userId;
+            const peer = outgoing ? edge.following : edge.follower;
+            const counter = outgoing ? 'stats.followerCount' : 'stats.followingCount';
+            return {
+              updateOne: {
+                filter: { _id: peer, [counter]: { $gt: 0 } },
+                update: { $inc: { [counter]: -1 } },
+              },
+            };
+          }),
+          { session }
+        );
+        await follows.deleteMany(affectedFollows, { session });
+      }
+
+      const authored = await quotes
+        .find({ creator: id })
+        .select('parentQuoteId')
+        .session(session)
+        .lean();
+      const quoteIds = authored.map(quote => quote._id);
+      const collectionIds = await collections.distinct('_id', { owner: id }).session(session);
+      const deletedComments = await comments
+        .find({ $or: [{ author: id }, { quote: { $in: quoteIds } }] })
+        .select('_id')
+        .session(session)
+        .lean();
+      const commentIds = deletedComments.map(comment => comment._id);
+      const personalItems = await items
+        .find({ collectionId: { $in: collectionIds }, quoteId: { $nin: quoteIds } })
+        .select('quoteId')
+        .session(session)
+        .lean();
+      const personalReactions = await reactions
+        .find({ user: id, quote: { $nin: quoteIds } })
+        .select('quote type')
+        .session(session)
+        .lean();
+
+      const decrements = [
+        ...authored
+          .filter(quote => quote.parentQuoteId)
+          .map(quote => ({ id: quote.parentQuoteId, field: 'requotes' })),
+        ...personalItems.map(item => ({ id: item.quoteId, field: 'saves' })),
+        ...personalReactions
+          .filter(row => REACTION_TYPES.includes(row.type))
+          .map(row => ({ id: row.quote, field: 'reactions.' + row.type })),
+      ];
+      if (decrements.length) {
+        await quotes.bulkWrite(
+          decrements.map(({ id: quoteId, field }) => ({
+            updateOne: {
+              filter: { _id: quoteId, [field]: { $gt: 0 } },
+              update: { $inc: { [field]: -1 } },
+            },
+          })),
+          { session }
+        );
+      }
+      // Hide empty requotes when their original content is gone.
+      await quotes.updateMany(
+        { parentQuoteId: { $in: quoteIds }, text: { $in: ['', null] } },
+        { $set: { isHiddenBySystem: true } },
+        { session }
+      );
+      await quotes.updateMany(
+        { parentQuoteId: { $in: quoteIds }, creator: { $ne: id } },
+        { $set: { isRequote: false }, $unset: { parentQuoteId: 1 } },
+        { session }
+      );
+      await quotes.deleteMany({ creator: id }, { session });
+      await items.deleteMany(
+        { $or: [{ collectionId: { $in: collectionIds } }, { quoteId: { $in: quoteIds } }] },
+        { session }
+      );
+      await collections.deleteMany({ owner: id }, { session });
+      await reactions.deleteMany(
+        { $or: [{ user: id }, { quote: { $in: quoteIds } }] },
+        { session }
+      );
+
+      await comments.deleteMany({ _id: { $in: commentIds } }, { session });
+      await comments.updateMany(
+        { parentComment: { $in: commentIds } },
+        { $set: { parentComment: null } },
+        { session }
+      );
+      await comments.updateMany({ likes: id }, { $pull: { likes: id } }, { session });
+
+      const contentIds = [id, ...quoteIds, ...commentIds];
+      await db.model('Notification').deleteMany(
+        {
+          $or: [
+            { recipient: id },
+            { sender: id },
+            { referenceId: { $in: contentIds } },
+            { 'metadata.originalQuoteId': { $in: quoteIds.map(String) } },
+          ],
+        },
+        { session }
+      );
+      await db.model('Block').deleteMany({ $or: [{ blocker: id }, { blocked: id }] }, { session });
+      await db
+        .model('UserContentPreference')
+        .deleteMany(
+          {
+            $or: [
+              { userId: id },
+              { type: 'AUTHOR', targetId: userId },
+              { type: 'QUOTE', targetId: { $in: quoteIds.map(String) } },
+            ],
+          },
+          { session }
+        );
+      await db
+        .model('Report')
+        .deleteMany({ $or: [{ reporterId: id }, { targetId: { $in: contentIds } }] }, { session });
+      await db.model('ReportStats').deleteMany({ targetId: { $in: contentIds } }, { session });
+      await db.model('Token').deleteMany({ userId: id }, { session });
+
+      return { user, quoteIds, collectionIds, edges, decrements };
+    });
+
+    this.cache.emitUserDeleted(userId);
+    for (const quoteId of removed.quoteIds) this.cache.emitQuoteDeleted(String(quoteId), userId);
+    for (const collectionId of removed.collectionIds)
+      this.cache.emitCollectionDeleted(String(collectionId), userId);
+    for (const quoteId of new Set(removed.decrements.map(entry => String(entry.id))))
+      this.cache.emitQuoteUpdated(quoteId);
+    for (const edge of removed.edges)
+      this.cache.emitFollowToggled(String(edge.follower), String(edge.following));
+    getIO()
+      ?.in('user:' + userId)
+      .disconnectSockets(true);
+
+    const avatarUrl = removed.user.avatarUrl;
+    const avatarId =
+      avatarUrl &&
+      (this.media.getPublicIdFromUrl(avatarUrl) ??
+        this.media.getPublicIdFromUrl(avatarUrl, 'quotes-app/avatars'));
+    if (avatarId) {
+      try {
+        await this.media.deleteImage(avatarId);
+      } catch (error) {
+        this.logger.warn('Failed to remove avatar for deleted account', error);
+      }
+    }
+  }
+}

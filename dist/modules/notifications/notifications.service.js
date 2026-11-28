@@ -221,7 +221,7 @@ let NotificationsService = class NotificationsService {
 exports.NotificationsService = NotificationsService;
 exports.NotificationsService = NotificationsService = __decorate([
     (0, common_1.Injectable)(),
-    __param(0, (0, mongoose_1.InjectModel)(notification_model_1.default.name)),
+    __param(0, (0, mongoose_1.InjectModel)(notification_model_1.default.modelName)),
     __metadata("design:paramtypes", [mongoose_2.Model])
 ], NotificationsService);
 //# sourceMappingURL=notifications.service.js.map

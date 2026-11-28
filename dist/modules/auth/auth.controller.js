@@ -24,6 +24,7 @@ const path_1 = require("path");
 const auth_service_1 = require("./auth.service");
 const jwt_auth_guard_1 = require("./guards/jwt-auth.guard");
 const response_interceptor_1 = require("../../shared/interceptors/response.interceptor");
+const auth_dto_1 = require("./dto/auth.dto");
 const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const multerConfig = {
     storage: (0, multer_1.diskStorage)({
@@ -41,26 +42,51 @@ let AuthController = class AuthController {
     constructor(authService) {
         this.authService = authService;
     }
-    async login(req, res) {
-        const { identifier, password } = req.body;
-        const result = await this.authService.login(identifier, password);
-        if (!result) {
-            throw new Error('Invalid credentials');
+    getClientPlatform(req) {
+        const raw = req.headers?.['x-client-platform'];
+        const value = Array.isArray(raw) ? raw[0] : raw;
+        return typeof value === 'string' && value.trim().toLowerCase() === 'native' ? 'native' : 'web';
+    }
+    extractRefreshToken(req, bodyToken) {
+        const cookieToken = req.cookies?.refreshToken;
+        if (typeof cookieToken === 'string' && cookieToken.trim().length > 0) {
+            return cookieToken;
         }
-        res.cookie('refreshToken', result.refreshToken, {
+        if (typeof bodyToken === 'string' && bodyToken.trim().length > 0) {
+            return bodyToken;
+        }
+        const headerToken = req.headers?.['x-refresh-token'];
+        const rawHeaderToken = Array.isArray(headerToken) ? headerToken[0] : headerToken;
+        if (typeof rawHeaderToken === 'string' && rawHeaderToken.trim().length > 0) {
+            return rawHeaderToken;
+        }
+        return undefined;
+    }
+    setRefreshTokenCookie(res, refreshToken) {
+        res.cookie('refreshToken', refreshToken, {
             httpOnly: true,
             secure: process.env.NODE_ENV === 'production',
             maxAge: 7 * 24 * 60 * 60 * 1000,
         });
-        return res.status(common_1.HttpStatus.OK).json({
+    }
+    async login(req, res, body) {
+        const { identifier, password } = body;
+        const result = await this.authService.login(identifier, password);
+        if (!result) {
+            throw new common_1.UnauthorizedException('Invalid credentials');
+        }
+        this.setRefreshTokenCookie(res, result.refreshToken);
+        const data = {
+            accessToken: result.accessToken,
+            userId: result.userId,
+            ...(this.getClientPlatform(req) === 'native' ? { refreshToken: result.refreshToken } : {}),
+        };
+        return {
             success: true,
             statusCode: common_1.HttpStatus.OK,
             message: 'Login successful',
-            data: {
-                accessToken: result.accessToken,
-                userId: result.userId,
-            },
-        });
+            data,
+        };
     }
     async signup(req) {
         const { username, email, password, firstName, lastName, bio } = req.body;
@@ -78,30 +104,35 @@ let AuthController = class AuthController {
             data: {},
         };
     }
-    async logout(req, res) {
-        const refreshToken = req.cookies?.refreshToken;
+    async logout(req, res, body) {
+        const refreshToken = this.extractRefreshToken(req, body?.refreshToken);
         if (refreshToken) {
             await this.authService.deleteRefreshToken(refreshToken);
         }
         res.clearCookie('refreshToken');
-        return res.status(common_1.HttpStatus.OK).json({
+        return {
             success: true,
             statusCode: common_1.HttpStatus.OK,
             message: 'Logged out successfully',
             data: {},
-        });
+        };
     }
-    async refresh(req) {
-        const refreshToken = req.cookies?.refreshToken;
+    async refresh(req, res, body) {
+        const refreshToken = this.extractRefreshToken(req, body?.refreshToken);
         if (!refreshToken) {
-            throw new Error('Refresh token not found');
+            throw new common_1.UnauthorizedException('Refresh token not found');
         }
-        const { accessToken } = await this.authService.refreshAccessToken(refreshToken);
+        const { accessToken, refreshToken: rotatedRefreshToken } = await this.authService.refreshAccessToken(refreshToken);
+        this.setRefreshTokenCookie(res, rotatedRefreshToken);
+        const data = {
+            accessToken,
+            ...(this.getClientPlatform(req) === 'native' ? { refreshToken: rotatedRefreshToken } : {}),
+        };
         return {
             success: true,
             statusCode: common_1.HttpStatus.OK,
             message: 'Token refreshed successfully',
-            data: { accessToken },
+            data,
         };
     }
     async forgotPassword(body) {
@@ -143,9 +174,10 @@ __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 5, ttl: 60000 } }),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     __param(0, (0, common_1.Req)()),
-    __param(1, (0, common_1.Res)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
+    __param(2, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:paramtypes", [Object, Object, auth_dto_1.LoginDto]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "login", null);
 __decorate([
@@ -161,9 +193,10 @@ __decorate([
     (0, common_1.Post)('logout'),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     __param(0, (0, common_1.Req)()),
-    __param(1, (0, common_1.Res)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
+    __param(2, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:paramtypes", [Object, Object, auth_dto_1.LogoutDto]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "logout", null);
 __decorate([
@@ -171,8 +204,10 @@ __decorate([
     (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
+    __param(2, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
+    __metadata("design:paramtypes", [Object, Object, auth_dto_1.RefreshTokenDto]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "refresh", null);
 __decorate([

@@ -1,3 +1,4 @@
+import { SafetyModule } from '../safety/safety.module';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -10,11 +11,12 @@ import Quote, { QuoteSchema } from '../../models/quote.model';
 
 @Module({
   imports: [
+    SafetyModule,
     AuthModule,
     ThrottlerModule,
     MongooseModule.forFeature([
-      { name: Reaction.name, schema: ReactionSchema },
-      { name: Quote.name, schema: QuoteSchema },
+      { name: Reaction.modelName, schema: ReactionSchema },
+      { name: Quote.modelName, schema: QuoteSchema },
     ]),
   ],
   controllers: [ReactionsController],

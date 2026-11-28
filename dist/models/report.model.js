@@ -40,6 +40,7 @@ const reportSchema = new mongoose_1.Schema({
     targetId: { type: mongoose_1.Schema.Types.ObjectId, required: true },
     targetType: { type: String, enum: ["QUOTE", "USER", "COMMENT"] },
     reason: { type: String },
+    details: { type: String },
 }, { timestamps: true });
 exports.reportSchema = reportSchema;
 reportSchema.index({ reporterId: 1, targetId: 1 }, { unique: true });

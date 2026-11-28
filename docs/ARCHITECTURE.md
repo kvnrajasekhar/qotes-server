@@ -636,33 +636,6 @@ async function getReactionBreakdown(quoteId: string): Promise<ReactionBreakdown>
 
 #### 4.3.1 Queue Architecture
 
-**ImageGeneration Queue**:
-
-```typescript
-// Canvas rendering for quote images
-const imageQueue = new Queue('image-generation', {
-  connection: redis,
-  defaultJobOptions: {
-    attempts: 3,
-    backoff: {
-      type: 'exponential',
-      delay: 2000,
-    },
-    removeOnComplete: 100,
-    removeOnFail: 50,
-  },
-});
-
-// Job payload
-interface ImageGenerationJob {
-  quoteId: string;
-  text: string;
-  author: string;
-  style: 'minimal' | 'elegant' | 'bold';
-  userId: string;
-}
-```
-
 **QuoteNotifications Queue**:
 
 ```typescript
@@ -754,30 +727,6 @@ const reactionWorker = new Worker(
 );
 ```
 
-**Image Generation Worker**:
-
-```typescript
-const imageWorker = new Worker(
-  'image-generation',
-  async job => {
-    const { quoteId, text, author, style } = job.data;
-
-    // Generate canvas image
-    const canvas = createQuoteCanvas(text, author, style);
-    const imageUrl = await uploadToCloudinary(canvas);
-
-    // Update quote with generated image
-    await Quote.findByIdAndUpdate(quoteId, { imageUrl });
-
-    return { imageUrl };
-  },
-  {
-    connection: redis,
-    concurrency: 5, // Limited due to CPU-intensive rendering
-  }
-);
-```
-
 ---
 
 ## 5. Frontend Client Architecture
@@ -846,7 +795,7 @@ if (state) {
 const { data, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
   queryKey: ['global-feed'],
   queryFn: ({ pageParam = null }) => fetchGlobalFeed(pageParam),
-  getNextPageParam: lastPage => lastPage.nextCursor || undefined,
+  getNextPageParam: lastPage => lastPage.cursor || undefined,
   initialPageParam: null,
 });
 ```
@@ -978,7 +927,6 @@ src/
 │   └── utils/                  # Utility functions
 └── workers/                     # Background workers
     ├── reaction.worker.ts      # Reaction persistence
-    ├── imageGeneration.worker.ts # Image rendering
     ├── notification.worker.ts  # Notification delivery
     └── cron.worker.ts          # Scheduled tasks
 ```

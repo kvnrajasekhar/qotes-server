@@ -55,7 +55,12 @@ export class AuthService {
     const accessToken = this.jwtService.sign(payload, { expiresIn: '25m' });
     const refreshToken = this.signRefreshToken(user._id.toString());
 
-    await this.saveRefreshToken(user._id.toString(), refreshToken);
+    const userId = user._id.toString();
+    await this.saveRefreshToken(userId, refreshToken);
+    if (!await this.userModel.exists({ _id: userId, isBanned: { $ne: true } })) {
+      await this.deleteRefreshToken(refreshToken);
+      return null;
+    }
 
     try {
       await this.kafkaProducer.send({
@@ -201,7 +206,11 @@ export class AuthService {
     );
     const newRefreshToken = this.signRefreshToken(user._id.toString());
 
-    await this.saveRefreshToken(user._id.toString(), newRefreshToken);
+    const rotated = await this.tokenModel.updateOne(
+      { userId, refreshToken },
+      { $set: { refreshToken: newRefreshToken, createdAt: new Date() } }
+    );
+    if (!rotated.matchedCount) throw new UnauthorizedException('Invalid refresh token state');
 
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };
   }

@@ -27,13 +27,12 @@ Kafka startup is **non-fatal** in `src/server.ts` — if Kafka is unavailable, t
 
 **Scope gap:** the module list describes notifications, feed fanout, and analytics as candidates for event-driven communication via Kafka, but only auth and reactions currently publish/consume events. Feed fanout, notification triggering, etc. currently happen via **direct service calls and BullMQ jobs**, not Kafka events. This isn't wrong — BullMQ is a legitimate choice for those — but it means "event-driven via Kafka" is not yet the actual pattern for most side effects; it's the pattern for two specific things.
 
-## BullMQ — four real, running queues
+## BullMQ — three real, running queues
 
-All four are real (not stubs), each with its own file under `src/shared/queues/`, backed by Redis:
+All three are real, each with its own file under `src/shared/queues/`, backed by Redis:
 
 | Queue                       | File                          | Purpose                                         | Notable config                                                                                                                   |
 | --------------------------- | ----------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `image-generation-queue`    | `imageGeneration.queue.ts`    | Rendering quote images (e.g. for sharing)       | Gated behind `IMAGE_GENERATION_ENABLED` env flag — if unset, jobs are silently skipped (logged, not queued) rather than erroring |
 | `quote-notifications-queue` | `quoteNotifications.queue.ts` | Notification dispatch                           | Gated behind `NOTIFICATIONS_ENABLED`; has a rate limiter (max 80/sec) — the only queue with a limiter                            |
 | `scheduled-cron-queue`      | `scheduledCron.queue.ts`      | Cron-style scheduled jobs                       | No feature flag — always active                                                                                                  |
 | `content-sync-queue`        | `contentSync.queue.ts`        | Content sync (external source sync, presumably) | No feature flag — always active                                                                                                  |
@@ -48,7 +47,6 @@ All four share a consistent retry/cleanup convention: exponential backoff, `remo
 
 - `contentSync.worker.ts`
 - `cron.worker.ts`
-- `imageGeneration.worker.ts`
 - `loginFollowerCache.worker.ts` (name suggests it warms/maintains follower-count caches — worth confirming exact behavior when this module is touched)
 - `notification.worker.ts`
 - `reaction.worker.ts`
@@ -63,7 +61,7 @@ These correspond directly to the four BullMQ queues plus two workers without an 
 | Redis            | Optional/degraded           | Partially — BullMQ _requires_ Redis to function (queues won't work without it); only the reaction-cache read path degrades gracefully (via try/catch, though see the bug above) |
 | Kafka            | Optional                    | ✅ Matches — non-fatal startup                                                                                                                                                  |
 | BullMQ workers   | Optional, job stays queued  | Plausible but not verified — didn't confirm graceful handling of queue-add failures across all call sites                                                                       |
-| Media/Cloudinary | Feature-specific            | ✅ Matches — image generation is explicitly flag-gated and no-ops cleanly when disabled                                                                                         |
-| Notifications    | Optional                    | ✅ Matches — flag-gated the same way as image generation                                                                                                                        |
+| Media/Cloudinary | Feature-specific            | ✅ Used for avatar upload and removal                                                                                         |
+| Notifications    | Optional                    | ✅ Controlled by the notifications flag                                                                                                                        |
 
 This table itself should be re-verified once the NestJS migration lands, since queue/cache initialization logic will move.

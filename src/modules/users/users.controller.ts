@@ -1,6 +1,12 @@
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
+import { AccountDeletionService } from './account-deletion.service';
+import type { Response } from 'express';
 import {
   Controller,
   Get,
+  Delete,
+  HttpCode,
+  Res,
   Post,
   Patch,
   Put,
@@ -44,7 +50,10 @@ const multerConfig = {
 @Controller('user')
 @UseInterceptors(ResponseInterceptor)
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    private readonly accountDeletion: AccountDeletionService
+  ) {}
 
   @Get('profile/me')
   @UseGuards(JwtAuthGuard)
@@ -66,6 +75,14 @@ export class UsersController {
       message: 'User profile retrieved successfully',
       data: user,
     };
+  }
+
+  @Delete('profile/me')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(204)
+  async deleteProfile(@Req() req: AuthenticatedRequest, @Res({ passthrough: true }) res: Response) {
+    await this.accountDeletion.delete(req.user.userId);
+    res.clearCookie('refreshToken');
   }
 
   @Patch('profile/me')
@@ -151,6 +168,7 @@ export class UsersController {
   }
 
   @Get('u/:username')
+  @UseGuards(OptionalJwtAuthGuard)
   async getUserByUsername(@Param('username') username: string, @Req() req: AuthenticatedRequest) {
     const viewerId = req.user?.userId || req.user?.id || null;
     const user = await this.usersService.getUserByUsername(username, viewerId);
@@ -164,6 +182,7 @@ export class UsersController {
   }
 
   @Post('follow/:id')
+  @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   async toggleFollow(@Req() req: AuthenticatedRequest, @Param('id') targetId: string) {
     const followerId = req.user?.userId || req.user?.id;
@@ -236,6 +255,7 @@ export class UsersController {
 
     const data = await this.usersService.getUserRequotes({
       userId: targetUserId,
+      viewerId: currentUserId,
       cursor,
       limit: parseInt(limit || '20', 10) || 20,
     });

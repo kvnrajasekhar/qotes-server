@@ -37,7 +37,12 @@ exports.QuoteSchema = void 0;
 const mongoose_1 = __importStar(require("mongoose"));
 const QuoteSchema = new mongoose_1.Schema({
     _id: { type: mongoose_1.Schema.Types.ObjectId, auto: true },
-    text: { type: String, required: true },
+    text: {
+        type: String,
+        required() {
+            return !this.isRequote;
+        },
+    },
     author: { type: String, default: 'Anonymous' },
     creator: { type: mongoose_1.Schema.Types.ObjectId, ref: 'User' },
     category: { type: String },
@@ -59,6 +64,12 @@ QuoteSchema.index({ category: 1, createdAt: -1 });
 QuoteSchema.index({ isRequote: 1 });
 QuoteSchema.index({ hashtags: 1, createdAt: -1 });
 QuoteSchema.index({ creator: 1, parentQuoteId: 1 }, { unique: true, partialFilterExpression: { isRequote: true } });
+QuoteSchema.set('toJSON', {
+    transform: (_document, result) => {
+        delete result.imageUrl;
+        return result;
+    },
+});
 const Quote = mongoose_1.default.model('Quote', QuoteSchema);
 exports.default = Quote;
 //# sourceMappingURL=quote.model.js.map

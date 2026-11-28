@@ -18,7 +18,12 @@ interface IQuote extends Document {
 
 const QuoteSchema = new Schema<IQuote>({
   _id: { type: Schema.Types.ObjectId, auto: true },
-  text: { type: String, required: true },
+  text: {
+    type: String,
+    required(this: IQuote) {
+      return !this.isRequote;
+    },
+  },
   author: { type: String, default: 'Anonymous' },
   creator: { type: Schema.Types.ObjectId, ref: 'User' },
   category: { type: String },
@@ -43,6 +48,13 @@ QuoteSchema.index(
   { creator: 1, parentQuoteId: 1 },
   { unique: true, partialFilterExpression: { isRequote: true } }
 );
+
+QuoteSchema.set('toJSON', {
+  transform: (_document, result) => {
+    delete (result as unknown as Record<string, unknown>).imageUrl;
+    return result;
+  },
+});
 
 const Quote = mongoose.model<IQuote>('Quote', QuoteSchema);
 export default Quote;

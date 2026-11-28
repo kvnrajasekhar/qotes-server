@@ -1,3 +1,4 @@
+import { SafetyService } from '../safety/safety.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, Model, Types } from 'mongoose';
@@ -23,8 +24,9 @@ const isReactionType = (value: string): value is ReactionType =>
 @Injectable()
 export class ReactionsService {
   constructor(
-    @InjectModel(Reaction.name) private reactionModel: Model<IReaction>,
-    @InjectModel(Quote.name) private quoteModel: Model<IQuote>
+    @InjectModel(Reaction.modelName) private reactionModel: Model<IReaction>,
+    @InjectModel(Quote.modelName) private quoteModel: Model<IQuote>,
+    private readonly safety: SafetyService
   ) {}
 
   async toggleReaction(userId: string, quoteId: string, type: string) {
@@ -46,10 +48,20 @@ export class ReactionsService {
         action = undefined;
         oldType = undefined;
 
-        const quoteExists = await this.quoteModel.exists({ _id: quoteObjectId }).session(session);
-        if (!quoteExists) {
+        await this.safety.lockActiveUser(userId, session);
+        const quote = await this.quoteModel
+          .findOne({
+            _id: quoteObjectId,
+            isHiddenBySystem: { $ne: true },
+          })
+          .select('creator')
+          .session(session)
+          .lean();
+        if (!quote) {
           throw new NotFoundException('Quote not found');
         }
+
+        await this.safety.assertCanInteract(userId, quote.creator?.toString(), session);
 
         const existingReaction = await this.reactionModel
           .findOne({ quote: quoteObjectId, user: userObjectId })
@@ -115,9 +127,9 @@ export class ReactionsService {
     };
   }
 
-  async getReactionBreakdown(quoteId: string) {
+  async getReactionBreakdown(quoteId: string, viewerId?: string) {
     const quoteObjectId = this.toObjectId(quoteId, 'quote ID');
-    await this.ensureQuoteExists(quoteObjectId);
+    await this.ensureQuoteExists(quoteObjectId, viewerId);
 
     const breakdown: Record<IReaction['type'], number> = {
       insightful: 0,
@@ -129,7 +141,10 @@ export class ReactionsService {
     const counts = await this.reactionModel.aggregate<{
       _id: IReaction['type'];
       count: number;
-    }>([{ $match: { quote: quoteObjectId } }, { $group: { _id: '$type', count: { $sum: 1 } } }]);
+    }>([
+      { $match: { quote: quoteObjectId, type: { $in: REACTION_TYPES } } },
+      { $group: { _id: '$type', count: { $sum: 1 } } },
+    ]);
 
     for (const count of counts) {
       breakdown[count._id] = count.count;
@@ -147,20 +162,26 @@ export class ReactionsService {
     type,
     cursor,
     limit = 20,
+    viewerId,
   }: {
     quoteId: string;
+    viewerId?: string;
     type?: string;
     cursor?: string;
     limit?: number;
   }) {
     const quoteObjectId = this.toObjectId(quoteId, 'quote ID');
-    await this.ensureQuoteExists(quoteObjectId);
+    await this.ensureQuoteExists(quoteObjectId, viewerId);
 
     if (type && !isReactionType(type)) {
       throw new BadRequestException('Invalid reaction type');
     }
 
-    const baseQuery: FilterQuery<IReaction> = { quote: quoteObjectId };
+    const baseQuery: FilterQuery<IReaction> = {
+      quote: quoteObjectId,
+      type: { $in: REACTION_TYPES },
+    };
+    if (viewerId) baseQuery.user = { $nin: await this.safety.blockedUserIds(viewerId) };
     if (type) {
       baseQuery.type = type;
     }
@@ -248,18 +269,21 @@ export class ReactionsService {
     } else if (action === 'removed') {
       increments[`reactions.${oldType}`] = -1;
     } else {
-      increments[`reactions.${oldType}`] = -1;
+      if (oldType && isReactionType(oldType)) increments[`reactions.${oldType}`] = -1;
       increments[`reactions.${type}`] = 1;
     }
 
     return increments;
   }
 
-  private async ensureQuoteExists(quoteId: Types.ObjectId): Promise<void> {
-    const quoteExists = await this.quoteModel.exists({ _id: quoteId });
-    if (!quoteExists) {
-      throw new NotFoundException('Quote not found');
-    }
+  private async ensureQuoteExists(quoteId: Types.ObjectId, viewerId?: string) {
+    const blocked = viewerId ? await this.safety.blockedUserIds(viewerId) : [];
+    const quote = await this.quoteModel.exists({
+      _id: quoteId,
+      isHiddenBySystem: { $ne: true },
+      creator: { $nin: blocked },
+    });
+    if (!quote) throw new NotFoundException('Quote not found');
   }
 
   private toObjectId(value: string, label: string): Types.ObjectId {

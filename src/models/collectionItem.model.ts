@@ -13,7 +13,7 @@ const CollectionItemSchema = new Schema<ICollectionItem>({
 });
 
 CollectionItemSchema.index({ collectionId: 1, quoteId: 1 }, { unique: true });
-CollectionItemSchema.index({ collectionId: 1, addedAt: -1 });
+CollectionItemSchema.index({ collectionId: 1, addedAt: -1, _id: -1 });
 
 const CollectionItem = mongoose.model<ICollectionItem>('CollectionItem', CollectionItemSchema);
 export default CollectionItem;

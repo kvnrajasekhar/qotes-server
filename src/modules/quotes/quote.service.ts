@@ -1,11 +1,9 @@
 import Quote from '../../models/quote.model';
 import User from '../../models/user.model';
-import { addImageGenerationJob } from '../../shared/queues/imageGeneration.queue';
 import notificationService from '../notifications/notification.service';
 import { NOTIFICATION_TYPES, REFERENCE_TYPES } from '../notifications/notification.constants';
 import { buildCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 
-const IMAGE_GENERATION_ENABLED = process.env.IMAGE_GENERATION_ENABLED === 'true';
 const NOTIFICATIONS_ENABLED = process.env.NOTIFICATIONS_ENABLED === 'true';
 const quoteService = {
   createQuote: async ({
@@ -105,13 +103,6 @@ const quoteService = {
       void session.endSession();
 
       const savedQuote = newQuote[0];
-      if (IMAGE_GENERATION_ENABLED) {
-        void process.nextTick(() => {
-          addImageGenerationJob({ quoteId: savedQuote._id.toString() }).catch(err => {
-            console.error('Failed to enqueue image generation job:', err);
-          });
-        });
-      }
       return savedQuote;
     } catch (error) {
       void session.abortTransaction();

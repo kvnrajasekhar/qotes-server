@@ -10,7 +10,7 @@ import { QuotesModule } from '../quotes/quotes.module';
 @Module({
   imports: [
     AuthModule,
-    MongooseModule.forFeature([{ name: Notification.name, schema: NotificationSchema }]),
+    MongooseModule.forFeature([{ name: Notification.modelName, schema: NotificationSchema }]),
     forwardRef(() => QuotesModule),
   ],
   controllers: [NotificationsController],

@@ -7,6 +7,6 @@ import Comment, { IComment } from "../../models/comment.model";
 @Injectable()
 export class CommentsService {
   constructor(
-    @InjectModel(Comment.name) private commentModel: Model<IComment>,
+    @InjectModel(Comment.modelName) private commentModel: Model<IComment>,
   ) {}
 }

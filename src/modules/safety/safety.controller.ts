@@ -1,9 +1,26 @@
-import { Controller, UseInterceptors } from "@nestjs/common";
-import { SafetyService } from "./safety.service";
-import { ResponseInterceptor } from "../../shared/interceptors/response.interceptor";
+import { Body, Controller, Delete, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { AuthGuard } from '../../shared/guards/auth.guard';
+import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
+import { SafetyService, ReportTarget } from './safety.service';
 
-@Controller("safety")
-@UseInterceptors(ResponseInterceptor)
+@Controller('safety')
+@UseGuards(AuthGuard)
 export class SafetyController {
-  constructor(private safetyService: SafetyService) {}
+  constructor(private readonly safety: SafetyService) {}
+
+  @Post('block/:userId')
+  @HttpCode(200)
+  block(@Req() req: AuthenticatedRequest, @Param('userId') userId: string) {
+    return this.safety.setBlock(req.user.userId, userId, true);
+  }
+
+  @Delete('block/:userId')
+  unblock(@Req() req: AuthenticatedRequest, @Param('userId') userId: string) {
+    return this.safety.setBlock(req.user.userId, userId, false);
+  }
+
+  @Post('report')
+  report(@Req() req: AuthenticatedRequest, @Body() body: ReportTarget) {
+    return this.safety.report(req.user.userId, body);
+  }
 }

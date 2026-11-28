@@ -676,7 +676,7 @@ const RedisKeys = {
   suggestedUsers: (userId: string) => `qotes:social:suggested:${userId}`,
 
   // Search related keys
-  searchResults: (query: string, type: string) => `qotes:search:${type}:${hashString(query)}`,
+  searchResults: (query: string, type: string) => `qotes:search:v2:${type}:${hashString(query)}`,
   trendingHashtags: () => `qotes:trending:hashtags`,
 
   // Collection related keys

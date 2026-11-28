@@ -120,7 +120,7 @@ export function getNextCursor(
  * Standard pagination response structure
  */
 export interface PaginationResponse {
-  nextCursor: string | null;
+  cursor: string | null;
   hasMore: boolean;
 }
 
@@ -142,7 +142,7 @@ export function processPaginatedResults<T>(
   return {
     data,
     pagination: {
-      nextCursor:
+      cursor:
         hasMore && data.length > 0
           ? encodeCursor(
               cursorFields.reduce((acc, field) => {

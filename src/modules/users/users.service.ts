@@ -1,3 +1,5 @@
+import { SafetyService } from '../safety/safety.service';
+import { QuoteViewerService } from '../quotes/quote-viewer.service';
 import {
   Injectable,
   NotFoundException,
@@ -6,8 +8,7 @@ import {
   Inject,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { FilterQuery, Model } from 'mongoose';
-import { ConfigService } from '@nestjs/config';
+import { FilterQuery, isObjectIdOrHexString, Model, Types } from 'mongoose';
 import { promises as fs } from 'fs';
 
 import { IUser } from '../../models/user.model';
@@ -24,15 +25,13 @@ export class UsersService {
     @InjectModel('User') private readonly userModel: Model<IUser>,
     @InjectModel('Follow') private readonly followModel: Model<IFollow>,
     @InjectModel('Quote') private readonly quoteModel: Model<IQuote>,
-    private readonly configService: ConfigService,
     @Inject('CLOUDINARY_SERVICE') private readonly cloudinaryService: CloudinaryService,
     private readonly userCache: UserCacheService,
-    private readonly cacheInvalidation: CacheInvalidationService
+    private readonly cacheInvalidation: CacheInvalidationService,
+    private readonly safety: SafetyService,
+    private readonly viewer: QuoteViewerService
   ) {}
 
-  private get NOTIFICATIONS_ENABLED(): boolean {
-    return this.configService.get('NOTIFICATIONS_ENABLED') === 'true';
-  }
   async findUserById(userId: string) {
     const user = await this.userModel.findById(userId).select('-password');
     if (!user) {
@@ -41,16 +40,21 @@ export class UsersService {
     return user;
   }
 
-  async getUserByUsername(username: string, _currentUserId?: string) {
-    const user = await this.userModel.findOne({ username }).select('-password');
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
+  async getUserByUsername(username: string, viewerId?: string) {
+    const user = await this.userModel
+      .findOne({ username })
+      .select('username firstName lastName bio avatarUrl stats createdAt')
+      .lean();
+    if (!user) throw new NotFoundException('User not found');
 
-    // Cache user profile
-    await this.userCache.warmUpUserCache(user._id.toString(), { profile: user });
-
-    return user;
+    const targetId = String(user._id);
+    const isBlocked = Boolean(viewerId && (await this.safety.isBlocked(viewerId, targetId)));
+    const isFollowing = Boolean(
+      viewerId &&
+      !isBlocked &&
+      (await this.followModel.exists({ follower: viewerId, following: targetId }))
+    );
+    return { ...user, isBlocked, isFollowing };
   }
 
   async getUserByUserId(userId: string) {
@@ -179,8 +183,8 @@ export class UsersService {
         .select('username firstName lastName avatarUrl bio stats isBanned');
     }
 
-    // Use cache for suggested users
-    return await this.userCache.getSuggestedUsers(userId, async () => {
+    const blocked = await this.safety.blockedUserIds(userId);
+    const loadSuggestions = async () => {
       const followed = await this.followModel.find({ follower: userId }).select('following').lean();
 
       const followedIds = followed.map(f => f.following);
@@ -199,7 +203,7 @@ export class UsersService {
         },
         {
           $match: {
-            _id: { $nin: [...followedIds, userId] },
+            _id: { $nin: [...followedIds, ...blocked, new Types.ObjectId(userId)] },
           },
         },
         { $sort: { mutualCount: -1 } },
@@ -226,70 +230,57 @@ export class UsersService {
       ]);
 
       return suggestions;
-    });
+    };
+    return blocked.length
+      ? loadSuggestions()
+      : this.userCache.getSuggestedUsers(userId, loadSuggestions);
   }
 
   async toggleFollow(followerId: string, targetId: string) {
-    if (followerId === targetId) {
-      throw new BadRequestException('You cannot follow yourself.');
-    }
+    if (!isObjectIdOrHexString(targetId)) throw new BadRequestException('Invalid user ID');
+    targetId = targetId.toLowerCase();
+    if (followerId === targetId) throw new BadRequestException('You cannot follow yourself.');
 
-    const existingFollow = await this.followModel.findOne({
-      follower: followerId,
-      following: targetId,
+    const followed = await this.followModel.db.transaction(async session => {
+      await this.safety.lockActiveUser(followerId, session);
+      await this.safety.assertCanInteract(followerId, targetId, session);
+      if (!(await this.userModel.exists({ _id: targetId }).session(session))) {
+        throw new NotFoundException('User not found');
+      }
+      const filter = { follower: followerId, following: targetId };
+      const existing = await this.followModel.deleteOne(filter, { session });
+      if (!existing.deletedCount) await this.followModel.create([filter], { session });
+      const delta = existing.deletedCount ? -1 : 1;
+      await this.userModel.updateOne(
+        { _id: followerId },
+        { $inc: { 'stats.followingCount': delta } },
+        { session }
+      );
+      await this.userModel.updateOne(
+        { _id: targetId },
+        { $inc: { 'stats.followerCount': delta } },
+        { session }
+      );
+      return delta === 1;
     });
 
-    if (existingFollow) {
-      await this.followModel.deleteOne({ _id: existingFollow._id });
-
-      await this.userModel.findByIdAndUpdate(followerId, {
-        $inc: { 'stats.followingCount': -1 },
-      });
-      await this.userModel.findByIdAndUpdate(targetId, {
-        $inc: { 'stats.followerCount': -1 },
-      });
-
-      // Invalidate cache for both users
-      this.cacheInvalidation.emitFollowToggled(followerId, targetId);
-
-      return { followed: false, message: 'Unfollowed successfully' };
-    } else {
-      const newFollow = new this.followModel({
-        follower: followerId,
-        following: targetId,
-      });
-      await newFollow.save();
-
-      await this.userModel.findByIdAndUpdate(followerId, {
-        $inc: { 'stats.followingCount': 1 },
-      });
-      await this.userModel.findByIdAndUpdate(targetId, {
-        $inc: { 'stats.followerCount': 1 },
-      });
-
-      // Invalidate cache for both users
-      this.cacheInvalidation.emitFollowToggled(followerId, targetId);
-
-      if (this.NOTIFICATIONS_ENABLED) {
-        // Queue notification job would go here
-        process.nextTick(() => {
-          console.log('Notification queued for follow');
-        });
-      }
-
-      return { followed: true, message: 'Followed successfully' };
-    }
+    this.cacheInvalidation.emitFollowToggled(followerId, targetId);
+    return { followed, message: followed ? 'Followed successfully' : 'Unfollowed successfully' };
   }
 
   async getUserRequotes({
     userId,
+    viewerId,
     cursor = null,
     limit = 20,
   }: {
     userId: string;
+    viewerId: string;
     cursor?: string | null;
     limit?: number;
   }) {
+    if (!isObjectIdOrHexString(userId)) throw new BadRequestException('Invalid user ID');
+    await this.safety.assertCanInteract(viewerId, userId);
     const query: FilterQuery<IQuote> = {
       creator: userId,
       isRequote: true,
@@ -309,8 +300,8 @@ export class UsersService {
     const { data, pagination } = processPaginatedResults(quotes, limit, ['_id']);
 
     return {
-      quotes: data,
-      pagination,
+      quotes: await this.viewer.serialize(data, viewerId),
+      pagination: { cursor: pagination.cursor, hasMore: pagination.hasMore },
     };
   }
 

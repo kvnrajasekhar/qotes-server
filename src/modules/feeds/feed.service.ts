@@ -97,7 +97,7 @@ const quoteService = {
       if (isBlocked) {
         return {
           quotes: [],
-          pagination: { nextCursor: null, hasMore: false },
+          pagination: { cursor: null, hasMore: false },
           isBlocked: true, // UI can use this to show "You are blocked" or "User not found"
         };
       }
@@ -138,7 +138,7 @@ const quoteService = {
     let followedUserIds = follows.map(f => String(f.following));
 
     if (!followedUserIds.length) {
-      return { quotes: [], pagination: { nextCursor: null, hasMore: false } };
+      return { quotes: [], pagination: { cursor: null, hasMore: false } };
     }
 
     // 2. SAFETY & PRIVACY OVERRIDE

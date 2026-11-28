@@ -33,14 +33,16 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ReactionSchema = void 0;
+exports.REACTION_TYPES = exports.ReactionSchema = void 0;
 const mongoose_1 = __importStar(require("mongoose"));
+const REACTION_TYPES = ['insightful', 'empowering', 'resonant', 'artistic', 'clap'];
+exports.REACTION_TYPES = REACTION_TYPES;
 const ReactionSchema = new mongoose_1.Schema({
-    quote: { type: mongoose_1.Schema.Types.ObjectId, ref: "Quote", required: true },
-    user: { type: mongoose_1.Schema.Types.ObjectId, ref: "User", required: true },
+    quote: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Quote', required: true },
+    user: { type: mongoose_1.Schema.Types.ObjectId, ref: 'User', required: true },
     type: {
         type: String,
-        enum: ["like", "inspriring", "thoughtful", "realatable", "eye-opening"],
+        enum: REACTION_TYPES,
         required: true,
     },
     createdAt: { type: Date, default: Date.now },
@@ -48,8 +50,8 @@ const ReactionSchema = new mongoose_1.Schema({
 exports.ReactionSchema = ReactionSchema;
 ReactionSchema.index({ quote: 1, user: 1 }, { unique: true });
 ReactionSchema.index({ quote: 1, user: 1, createdAt: -1 });
-ReactionSchema.index({ quote: 1, type: 1, createdAt: -1 });
-ReactionSchema.index({ quote: 1, createdAt: -1 });
-const Reaction = mongoose_1.default.model("Reaction", ReactionSchema);
+ReactionSchema.index({ quote: 1, type: 1, createdAt: -1, _id: -1 });
+ReactionSchema.index({ quote: 1, createdAt: -1, _id: -1 });
+const Reaction = mongoose_1.default.model('Reaction', ReactionSchema);
 exports.default = Reaction;
 //# sourceMappingURL=reaction.model.js.map

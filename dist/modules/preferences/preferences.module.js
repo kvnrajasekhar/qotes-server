@@ -54,7 +54,7 @@ exports.PreferencesModule = PreferencesModule = __decorate([
         imports: [
             auth_module_1.AuthModule,
             mongoose_1.MongooseModule.forFeature([
-                { name: userContentPreference_model_1.default.name, schema: userContentPreference_model_1.userContentPreferenceSchema },
+                { name: userContentPreference_model_1.default.modelName, schema: userContentPreference_model_1.userContentPreferenceSchema },
             ]),
         ],
         controllers: [preferences_controller_1.PreferencesController],

@@ -12,7 +12,7 @@ import UserContentPreference, {
   imports: [
     AuthModule,
     MongooseModule.forFeature([
-      { name: UserContentPreference.name, schema: userContentPreferenceSchema },
+      { name: UserContentPreference.modelName, schema: userContentPreferenceSchema },
     ]),
   ],
   controllers: [PreferencesController],

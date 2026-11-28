@@ -5,11 +5,11 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const cloudinary_config_1 = __importDefault(require("../../config/cloudinary.config"));
 const cloudinaryService = {
-    getPublicIdFromUrl: (imageUrl, folderName = 'quotes-app/avatars') => {
+    getPublicIdFromUrl: (imageUrl, folderName = 'qotes-app/avatars') => {
         const folderEscaped = folderName.replace(/[/.]/g, '\\$&');
         const regex = new RegExp(`${folderEscaped}/([^/]+)\\.`, 'i');
         const match = imageUrl.match(regex);
-        return match ? match[1] : null;
+        return match ? folderName + '/' + match[1] : null;
     },
     uploadImage: async (filePath, folderName = 'qotes-app/avatars') => {
         try {
@@ -28,7 +28,7 @@ const cloudinaryService = {
     deleteImage: async (publicId) => {
         try {
             const result = await cloudinary_config_1.default.uploader.destroy(publicId);
-            if (result.result !== 'ok') {
+            if (result.result !== 'ok' && result.result !== 'not found') {
                 console.warn(`Cloudinary deletion failed for ID ${publicId}: ${result.result}`);
             }
         }

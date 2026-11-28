@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getIO = exports.initializeSocket = void 0;
+const user_model_1 = __importDefault(require("../../models/user.model"));
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const socket_io_1 = require("socket.io");
 const notification_service_1 = __importDefault(require("./notification.service"));
@@ -21,7 +22,7 @@ const initializeSocket = (server) => {
         },
         transports: ['websocket', 'polling'],
     });
-    io.use((socket, next) => {
+    io.use(async (socket, next) => {
         const token = socket.handshake.auth.token;
         if (!token || typeof token !== 'string') {
             return next(new Error('Authentication error: Token missing'));
@@ -31,7 +32,10 @@ const initializeSocket = (server) => {
             if (typeof decoded !== 'object' || decoded === null || !('userId' in decoded)) {
                 throw new Error('Invalid token payload');
             }
-            socket.userId = String(decoded.userId);
+            const user = await user_model_1.default.findById(decoded.userId).select('isBanned').lean();
+            if (!user || user.isBanned)
+                throw new Error('Invalid account');
+            socket.userId = String(user._id);
             socket.username = typeof decoded.username === 'string' ? decoded.username : undefined;
             next();
         }
@@ -40,6 +44,7 @@ const initializeSocket = (server) => {
         }
     });
     io.on('connection', (socket) => {
+        void socket.join('user:' + socket.userId);
         console.log(`User connected: ${socket.userId}, Socket ID: ${socket.id}`);
         notification_service_1.default.registerUserSocket(socket.userId, socket.id);
         socket.emit(notification_constants_1.SOCKET_EVENTS.USER_REGISTERED, {

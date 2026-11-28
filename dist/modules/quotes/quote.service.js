@@ -5,11 +5,9 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const quote_model_1 = __importDefault(require("../../models/quote.model"));
 const user_model_1 = __importDefault(require("../../models/user.model"));
-const imageGeneration_queue_1 = require("../../shared/queues/imageGeneration.queue");
 const notification_service_1 = __importDefault(require("../notifications/notification.service"));
 const notification_constants_1 = require("../notifications/notification.constants");
 const cursor_util_1 = require("../../shared/utils/cursor.util");
-const IMAGE_GENERATION_ENABLED = process.env.IMAGE_GENERATION_ENABLED === 'true';
 const NOTIFICATIONS_ENABLED = process.env.NOTIFICATIONS_ENABLED === 'true';
 const quoteService = {
     createQuote: async ({ text, author, category, hashtags = [], taggedUsers = [], creator, isRequote = false, parentQuoteId = null, isHiddenBySystem = false, }) => {
@@ -83,13 +81,6 @@ const quoteService = {
             void session.commitTransaction();
             void session.endSession();
             const savedQuote = newQuote[0];
-            if (IMAGE_GENERATION_ENABLED) {
-                void process.nextTick(() => {
-                    (0, imageGeneration_queue_1.addImageGenerationJob)({ quoteId: savedQuote._id.toString() }).catch(err => {
-                        console.error('Failed to enqueue image generation job:', err);
-                    });
-                });
-            }
             return savedQuote;
         }
         catch (error) {

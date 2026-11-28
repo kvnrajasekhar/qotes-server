@@ -1,4 +1,13 @@
-import { Controller, UseInterceptors, Get, Param, Query, UseGuards, Request } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  UseInterceptors,
+  Get,
+  Param,
+  Query,
+  UseGuards,
+  Request,
+} from '@nestjs/common';
 import { FeedsService } from './feeds.service';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import { AuthGuard } from '../../shared/guards/auth.guard';
@@ -17,9 +26,9 @@ export class FeedsController {
     @Query('limit') limit?: string
   ) {
     const result = await this.feedsService.getGlobalFeed({
-      userId: req.user._id,
+      userId: req.user.userId,
       cursor: cursor || null,
-      limit: parseInt(limit as string) || 10,
+      limit: this.parseLimit(limit),
     });
     return {
       success: true,
@@ -36,9 +45,9 @@ export class FeedsController {
     @Query('limit') limit?: string
   ) {
     const result = await this.feedsService.getFollowingFeed({
-      userId: req.user._id,
+      userId: req.user.userId,
       cursor,
-      limit: parseInt(limit as string, 10) || 10,
+      limit: this.parseLimit(limit),
     });
     return {
       success: true,
@@ -55,9 +64,9 @@ export class FeedsController {
     @Query('limit') limit?: string
   ) {
     const result = await this.feedsService.getDiscoverFeed({
-      userId: req.user._id,
+      userId: req.user.userId,
       cursor,
-      limit: parseInt(limit as string, 10) || 10,
+      limit: this.parseLimit(limit),
     });
     return {
       success: true,
@@ -76,9 +85,9 @@ export class FeedsController {
   ) {
     const result = await this.feedsService.getUserQuotes({
       targetUserId: targetuserId,
-      viewerId: req.user._id,
+      viewerId: req.user.userId,
       cursor: cursor || null,
-      limit: parseInt(limit as string) || 10,
+      limit: this.parseLimit(limit),
     });
     return {
       success: true,
@@ -86,5 +95,13 @@ export class FeedsController {
       message: 'User quotes retrieved successfully',
       data: result,
     };
+  }
+
+  private parseLimit(value?: string) {
+    const limit = value === undefined ? 10 : Number(value);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new BadRequestException('Limit must be an integer between 1 and 100');
+    }
+    return limit;
   }
 }

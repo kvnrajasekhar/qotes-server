@@ -47,7 +47,11 @@ const CollectionSchema = new mongoose_1.Schema({
 exports.CollectionSchema = CollectionSchema;
 CollectionSchema.index({ owner: 1, createdAt: -1 });
 CollectionSchema.index({ owner: 1, isPrivate: 1, createdAt: -1 });
-CollectionSchema.index({ owner: 1, isDefault: 1 });
+CollectionSchema.index({ owner: 1 }, {
+    name: "one_default_collection_per_owner",
+    unique: true,
+    partialFilterExpression: { isDefault: true },
+});
 const Collection = mongoose_1.default.model("Collection", CollectionSchema);
 exports.default = Collection;
 //# sourceMappingURL=collections.model.js.map

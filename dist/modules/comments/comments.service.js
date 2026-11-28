@@ -28,7 +28,7 @@ let CommentsService = class CommentsService {
 exports.CommentsService = CommentsService;
 exports.CommentsService = CommentsService = __decorate([
     (0, common_1.Injectable)(),
-    __param(0, (0, mongoose_1.InjectModel)(comment_model_1.default.name)),
+    __param(0, (0, mongoose_1.InjectModel)(comment_model_1.default.modelName)),
     __metadata("design:paramtypes", [mongoose_2.Model])
 ], CommentsService);
 //# sourceMappingURL=comments.service.js.map

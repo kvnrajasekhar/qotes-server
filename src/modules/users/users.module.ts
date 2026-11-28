@@ -1,3 +1,6 @@
+import { AccountDeletionService } from './account-deletion.service';
+import { QuoteViewerModule } from '../quotes/quote-viewer.module';
+import { SafetyModule } from '../safety/safety.module';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -14,6 +17,8 @@ import { AuthModule } from '../auth/auth.module';
 
 @Module({
   imports: [
+    SafetyModule,
+    QuoteViewerModule,
     MongooseModule.forFeature([
       { name: 'User', schema: UserSchema },
       { name: 'Follow', schema: FollowSchema },
@@ -26,7 +31,7 @@ import { AuthModule } from '../auth/auth.module';
     CacheModule,
   ],
   controllers: [UsersController],
-  providers: [UsersService],
+  providers: [UsersService, AccountDeletionService],
   exports: [UsersService],
 })
 export class UsersModule {}

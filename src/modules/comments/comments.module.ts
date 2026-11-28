@@ -7,7 +7,7 @@ import Comment, { CommentSchema } from "../../models/comment.model";
 
 @Module({
   imports: [
-    MongooseModule.forFeature([{ name: Comment.name, schema: CommentSchema }]),
+    MongooseModule.forFeature([{ name: Comment.modelName, schema: CommentSchema }]),
   ],
   controllers: [CommentsController],
   providers: [CommentsService],

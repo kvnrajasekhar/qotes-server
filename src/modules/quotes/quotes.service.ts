@@ -1,17 +1,22 @@
-import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { isObjectIdOrHexString, Model } from 'mongoose';
+import { SafetyService } from '../safety/safety.service';
+import { QuoteViewerService } from './quote-viewer.service';
 
 import { IQuote } from '../../models/quote.model';
 import { IUser } from '../../models/user.model';
-import { addImageGenerationJob } from '../../shared/queues/imageGeneration.queue';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NOTIFICATION_TYPES, REFERENCE_TYPES } from '../notifications/notification.constants';
 import { buildCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 import { QuoteCacheService } from '../../infrastructure/cache/quote.cache';
 import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
 
-const IMAGE_GENERATION_ENABLED = process.env.IMAGE_GENERATION_ENABLED === 'true';
 const NOTIFICATIONS_ENABLED = process.env.NOTIFICATIONS_ENABLED === 'true';
 
 @Injectable()
@@ -21,7 +26,9 @@ export class QuotesService {
     @InjectModel('User') private userModel: Model<IUser>,
     private notificationsService: NotificationsService,
     private readonly quoteCache: QuoteCacheService,
-    private readonly cacheInvalidation: CacheInvalidationService
+    private readonly cacheInvalidation: CacheInvalidationService,
+    private readonly safety: SafetyService,
+    private readonly viewer: QuoteViewerService
   ) {}
 
   async createQuote({
@@ -45,25 +52,31 @@ export class QuotesService {
     parentQuoteId?: string;
     isHiddenBySystem?: boolean;
   }) {
-    const session = await this.quoteModel.startSession();
-    session.startTransaction();
-
-    try {
+    const savedQuote = await this.quoteModel.db.transaction(async session => {
+      await this.safety.lockActiveUser(creator, session);
+      if (taggedUsers.length) {
+        const blocked = new Set((await this.safety.blockedUserIds(creator, session)).map(String));
+        if (taggedUsers.some(id => blocked.has(String(id).toLowerCase()))) {
+          throw new ForbiddenException('Interaction blocked');
+        }
+      }
       if (isRequote) {
-        if (!parentQuoteId) {
+        if (!isObjectIdOrHexString(parentQuoteId)) {
           throw new BadRequestException('parentQuoteId is required for requote');
         }
 
         const parentQuote = await this.quoteModel
           .findOne({
             _id: parentQuoteId,
-            isHiddenBySystem: false,
+            isHiddenBySystem: { $ne: true },
           })
           .session(session);
 
         if (!parentQuote) {
           throw new NotFoundException('Parent quote not found or hidden');
         }
+
+        await this.safety.assertCanInteract(creator, parentQuote.creator?.toString(), session);
 
         const alreadyRequoted = await this.quoteModel
           .exists({
@@ -77,7 +90,7 @@ export class QuotesService {
         }
       }
 
-      const newQuote = await this.quoteModel.create(
+      const [quote] = await this.quoteModel.create(
         [
           {
             text,
@@ -100,81 +113,83 @@ export class QuotesService {
           { $inc: { requotes: 1 } },
           { session }
         );
-
-        if (NOTIFICATIONS_ENABLED) {
-          void process.nextTick(async () => {
-            try {
-              const parentQuote = await this.quoteModel
-                .findById(parentQuoteId)
-                .select('creator text author')
-                .lean();
-              const requoter = await this.userModel.findById(creator).lean();
-
-              if (parentQuote && requoter && parentQuote.creator.toString() !== creator) {
-                await this.notificationsService.createNotification({
-                  recipient: parentQuote.creator.toString(),
-                  sender: creator,
-                  type: NOTIFICATION_TYPES.REQUOTE_QUOTE,
-                  message: `${requoter.username || 'Someone'} requoted your quote`,
-                  referenceId: newQuote[0]._id.toString(),
-                  referenceType: REFERENCE_TYPES.QUOTE,
-                  metadata: {
-                    originalQuoteId: parentQuoteId,
-                    originalQuoteText: parentQuote.text,
-                    originalQuoteAuthor: parentQuote.author,
-                    senderName: requoter.username,
-                  },
-                });
-              }
-            } catch (error) {
-              console.error('Failed to create requote notification:', error);
-            }
-          });
-        }
-      }
-
-      void session.commitTransaction();
-      void session.endSession();
-
-      const savedQuote = newQuote[0];
-
-      // Warm up cache for new quote
-      await this.quoteCache.warmUpQuoteCache(savedQuote);
-
-      // Invalidate user quotes cache and feeds
-      this.cacheInvalidation.emitQuoteCreated(savedQuote._id.toString(), creator);
-
-      if (IMAGE_GENERATION_ENABLED) {
-        void process.nextTick(() => {
-          addImageGenerationJob({ quoteId: savedQuote._id.toString() }).catch(err => {
-            console.error('Failed to enqueue image generation job:', err);
-          });
-        });
-      }
-      return savedQuote;
-    } catch (error) {
-      void session.abortTransaction();
-      void session.endSession();
-      throw error;
-    }
-  }
-
-  async getQuoteById(id: string) {
-    return await this.quoteCache.getQuote(id, async () => {
-      const quote = await this.quoteModel.findById(id);
-      if (!quote) {
-        throw new NotFoundException('Quote not found');
       }
       return quote;
     });
+
+    if (isRequote && NOTIFICATIONS_ENABLED) {
+      void process.nextTick(async () => {
+        try {
+          const parentQuote = await this.quoteModel
+            .findById(parentQuoteId)
+            .select('creator text author')
+            .lean();
+          const requoter = await this.userModel.findById(creator).lean();
+
+          if (parentQuote?.creator && requoter && parentQuote.creator.toString() !== creator) {
+            await this.notificationsService.createNotification({
+              recipient: parentQuote.creator.toString(),
+              sender: creator,
+              type: NOTIFICATION_TYPES.REQUOTE_QUOTE,
+              message: `${requoter.username || 'Someone'} requoted your quote`,
+              referenceId: savedQuote._id.toString(),
+              referenceType: REFERENCE_TYPES.QUOTE,
+              metadata: {
+                originalQuoteId: parentQuoteId,
+                originalQuoteText: parentQuote.text,
+                originalQuoteAuthor: parentQuote.author,
+                senderName: requoter.username,
+              },
+            });
+          }
+        } catch (error) {
+          console.error('Failed to create requote notification:', error);
+        }
+      });
+    }
+
+    await this.quoteCache.warmUpQuoteCache(savedQuote);
+    this.cacheInvalidation.emitQuoteCreated(savedQuote._id.toString(), creator);
+    return savedQuote;
   }
 
-  async getAllQuotes() {
-    return await this.quoteModel.find();
+  async getQuoteById(id: string, viewerId: string) {
+    if (!isObjectIdOrHexString(id)) throw new BadRequestException('Invalid quote ID');
+    const blocked = await this.safety.blockedUserIds(viewerId);
+    const quote = await this.quoteModel
+      .findOne({
+        _id: id,
+        isHiddenBySystem: { $ne: true },
+        creator: { $nin: blocked },
+      })
+      .populate('creator', 'username firstName lastName avatarUrl')
+      .lean();
+    if (!quote) throw new NotFoundException('Quote not found');
+    const [result] = await this.viewer.serialize([quote], viewerId);
+    return result;
   }
 
-  async updateQuote(id: string, updateData: Partial<Record<string, unknown>>) {
-    const updatedQuote = await this.quoteModel.findByIdAndUpdate(id, updateData, { new: true });
+  async getAllQuotes(viewerId: string) {
+    const blocked = await this.safety.blockedUserIds(viewerId);
+    const quotes = await this.quoteModel
+      .find({
+        isHiddenBySystem: { $ne: true },
+        creator: { $nin: blocked },
+      })
+      .lean();
+    return this.viewer.serialize(quotes, viewerId);
+  }
+
+  async updateQuote(id: string, creator: string, updateData: Partial<Record<string, unknown>>) {
+    const editable = ['text', 'author', 'category', 'hashtags'];
+    const changes = Object.fromEntries(
+      Object.entries(updateData ?? {}).filter(([key]) => editable.includes(key))
+    );
+    const updatedQuote = await this.quoteModel.findOneAndUpdate(
+      { _id: id, creator },
+      { $set: changes },
+      { new: true, runValidators: true }
+    );
     if (updatedQuote) {
       // Invalidate quote cache
       this.cacheInvalidation.emitQuoteUpdated(id);
@@ -184,10 +199,9 @@ export class QuotesService {
     return updatedQuote;
   }
 
-  async deleteQuote(id: string) {
-    const quote = await this.quoteModel.findById(id);
+  async deleteQuote(id: string, creator: string) {
+    const quote = await this.quoteModel.findOneAndDelete({ _id: id, creator });
     if (quote) {
-      await this.quoteModel.findByIdAndDelete(id);
       // Invalidate quote cache
       this.cacheInvalidation.emitQuoteDeleted(id, quote.creator?.toString() || '');
       return quote;
@@ -219,8 +233,8 @@ export class QuotesService {
     const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt']);
 
     return {
-      quotes: data,
-      pagination,
+      quotes: await this.viewer.serialize(data, userId),
+      pagination: { cursor: pagination.cursor, hasMore: pagination.hasMore },
     };
   }
 

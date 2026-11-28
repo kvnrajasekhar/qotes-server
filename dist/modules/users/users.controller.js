@@ -13,6 +13,8 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.UsersController = void 0;
+const optional_jwt_auth_guard_1 = require("../auth/guards/optional-jwt-auth.guard");
+const account_deletion_service_1 = require("./account-deletion.service");
 const common_1 = require("@nestjs/common");
 const platform_express_1 = require("@nestjs/platform-express");
 const multer_1 = require("multer");
@@ -33,12 +35,61 @@ const multerConfig = {
     }),
 };
 let UsersController = class UsersController {
-    constructor(usersService) {
+    constructor(usersService, accountDeletion) {
         this.usersService = usersService;
+        this.accountDeletion = accountDeletion;
+    }
+    async getProfile(req) {
+        const currentUserId = req.user?.userId || req.user?.id || req.user?._id;
+        if (!currentUserId) {
+            throw new common_1.UnauthorizedException('Unauthorized: Invalid token payload');
+        }
+        const user = await this.usersService.findUserById(currentUserId);
+        if (!user) {
+            throw new common_1.NotFoundException('User not found');
+        }
+        return {
+            success: true,
+            statusCode: common_1.HttpStatus.OK,
+            message: 'User profile retrieved successfully',
+            data: user,
+        };
+    }
+    async deleteProfile(req, res) {
+        await this.accountDeletion.delete(req.user.userId);
+        res.clearCookie('refreshToken');
+    }
+    async updateProfile(req, body) {
+        const userId = req.user?.userId || req.user?.id;
+        const { firstName, lastName, email } = body;
+        const updatedUserProfile = await this.usersService.updateUserProfile(userId, {
+            firstName,
+            lastName,
+            email,
+        });
+        return {
+            success: true,
+            statusCode: common_1.HttpStatus.OK,
+            message: 'User profile updated successfully',
+            data: updatedUserProfile,
+        };
+    }
+    async updateAvatar(req, avatarFile) {
+        const userId = req.user?.userId || req.user?.id;
+        if (!avatarFile) {
+            throw new common_1.BadRequestException('No image file uploaded.');
+        }
+        const updatedUser = await this.usersService.updateUserAvatar(userId, avatarFile);
+        return {
+            success: true,
+            statusCode: common_1.HttpStatus.OK,
+            message: 'Avatar updated successfully.',
+            data: { avatarUrl: updatedUser.avatarUrl },
+        };
     }
     async getSuggestedUsers(req, limit) {
-        const userId = req.user?.id || null;
-        const parsedLimit = parseInt(limit) || 8;
+        const userId = req.user?.userId || req.user?.id || null;
+        const parsedLimit = parseInt(limit || '8', 10) || 8;
         const suggestedUsers = await this.usersService.getSuggestedUsers({
             userId,
             limit: parsedLimit,
@@ -51,7 +102,7 @@ let UsersController = class UsersController {
         };
     }
     async getPublicSuggestedUsers(limit) {
-        const parsedLimit = parseInt(limit) || 8;
+        const parsedLimit = parseInt(limit || '8', 10) || 8;
         const suggestedUsers = await this.usersService.getSuggestedUsers({
             userId: null,
             limit: parsedLimit,
@@ -64,7 +115,8 @@ let UsersController = class UsersController {
         };
     }
     async getUserByUsername(username, req) {
-        const user = await this.usersService.getUserByUsername(username, req.user ? req.user.id : null);
+        const viewerId = req.user?.userId || req.user?.id || null;
+        const user = await this.usersService.getUserByUsername(username, viewerId);
         return {
             success: true,
             statusCode: common_1.HttpStatus.OK,
@@ -72,46 +124,8 @@ let UsersController = class UsersController {
             data: user,
         };
     }
-    async getProfile(req) {
-        const userId = req.user.id;
-        const user = await this.usersService.getUserByUserId(userId);
-        return {
-            success: true,
-            statusCode: common_1.HttpStatus.OK,
-            message: 'User profile retrieved successfully',
-            data: user,
-        };
-    }
-    async updateProfile(req, body) {
-        const userId = req.user.id;
-        const { firstName, lastName, email } = body;
-        const updateUserProfile = await this.usersService.updateUserProfile(userId, {
-            firstName,
-            lastName,
-            email,
-        });
-        return {
-            success: true,
-            statusCode: common_1.HttpStatus.OK,
-            message: 'User profile updated successfully',
-            data: updateUserProfile,
-        };
-    }
-    async updateAvatar(req, avatarFile) {
-        const userId = req.user.userId;
-        if (!avatarFile) {
-            throw new Error('No image file uploaded.');
-        }
-        const updatedUser = await this.usersService.updateUserAvatar(userId, avatarFile);
-        return {
-            success: true,
-            statusCode: common_1.HttpStatus.OK,
-            message: 'Avatar updated successfully.',
-            data: { avatarUrl: updatedUser.avatarUrl },
-        };
-    }
     async toggleFollow(req, targetId) {
-        const followerId = req.user.userId;
+        const followerId = req.user?.userId || req.user?.id;
         const result = await this.usersService.toggleFollow(followerId, targetId);
         return {
             success: true,
@@ -120,28 +134,13 @@ let UsersController = class UsersController {
             data: { followed: result.followed },
         };
     }
-    async getRequotes(userId, req, cursor, limit) {
-        const targetUserId = userId === 'me' ? req.user.id : userId;
-        const data = await this.usersService.getUserRequotes({
-            userId: targetUserId,
-            cursor,
-            limit: parseInt(limit) || 20,
-        });
-        return {
-            success: true,
-            statusCode: common_1.HttpStatus.OK,
-            message: 'Requotes fetched',
-            data,
-        };
-    }
     async getMyFollowing(req, cursor, limit) {
-        const userId = req.user.id;
-        const currentUserId = req.user.id;
+        const currentUserId = req.user?.userId || req.user?.id;
         const data = await this.usersService.getFollowing({
-            userId,
+            userId: currentUserId,
             currentUserId,
             cursor,
-            limit: parseInt(limit) || 20,
+            limit: parseInt(limit || '20', 10) || 20,
         });
         return {
             success: true,
@@ -151,13 +150,12 @@ let UsersController = class UsersController {
         };
     }
     async getMyFollowers(req, cursor, limit) {
-        const userId = req.user.id;
-        const currentUserId = req.user.id;
+        const currentUserId = req.user?.userId || req.user?.id;
         const data = await this.usersService.getFollowers({
-            userId,
+            userId: currentUserId,
             currentUserId,
             cursor,
-            limit: parseInt(limit) || 20,
+            limit: parseInt(limit || '20', 10) || 20,
         });
         return {
             success: true,
@@ -166,13 +164,29 @@ let UsersController = class UsersController {
             data,
         };
     }
+    async getRequotes(userId, req, cursor, limit) {
+        const currentUserId = req.user?.userId || req.user?.id;
+        const targetUserId = userId === 'me' ? currentUserId : userId;
+        const data = await this.usersService.getUserRequotes({
+            userId: targetUserId,
+            viewerId: currentUserId,
+            cursor,
+            limit: parseInt(limit || '20', 10) || 20,
+        });
+        return {
+            success: true,
+            statusCode: common_1.HttpStatus.OK,
+            message: 'Requotes fetched',
+            data,
+        };
+    }
     async getUserFollowers(userId, req, cursor, limit) {
-        const currentUserId = req.user.id;
+        const currentUserId = req.user?.userId || req.user?.id;
         const data = await this.usersService.getFollowers({
             userId,
             currentUserId,
             cursor,
-            limit: parseInt(limit) || 20,
+            limit: parseInt(limit || '20', 10) || 20,
         });
         return {
             success: true,
@@ -182,12 +196,12 @@ let UsersController = class UsersController {
         };
     }
     async getUserFollowing(userId, req, cursor, limit) {
-        const currentUserId = req.user.id;
+        const currentUserId = req.user?.userId || req.user?.id;
         const data = await this.usersService.getFollowing({
             userId,
             currentUserId,
             cursor,
-            limit: parseInt(limit) || 20,
+            limit: parseInt(limit || '20', 10) || 20,
         });
         return {
             success: true,
@@ -199,30 +213,6 @@ let UsersController = class UsersController {
 };
 exports.UsersController = UsersController;
 __decorate([
-    (0, common_1.Get)('suggested'),
-    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
-    __param(0, (0, common_1.Req)()),
-    __param(1, (0, common_1.Query)('limit')),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, String]),
-    __metadata("design:returntype", Promise)
-], UsersController.prototype, "getSuggestedUsers", null);
-__decorate([
-    (0, common_1.Get)('suggested/public'),
-    __param(0, (0, common_1.Query)('limit')),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
-    __metadata("design:returntype", Promise)
-], UsersController.prototype, "getPublicSuggestedUsers", null);
-__decorate([
-    (0, common_1.Get)('u/:username'),
-    __param(0, (0, common_1.Param)('username')),
-    __param(1, (0, common_1.Req)()),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
-    __metadata("design:returntype", Promise)
-], UsersController.prototype, "getUserByUsername", null);
-__decorate([
     (0, common_1.Get)('profile/me'),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
     __param(0, (0, common_1.Req)()),
@@ -230,6 +220,16 @@ __decorate([
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", Promise)
 ], UsersController.prototype, "getProfile", null);
+__decorate([
+    (0, common_1.Delete)('profile/me'),
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, common_1.HttpCode)(204),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], UsersController.prototype, "deleteProfile", null);
 __decorate([
     (0, common_1.Patch)('profile/me'),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
@@ -250,7 +250,33 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], UsersController.prototype, "updateAvatar", null);
 __decorate([
+    (0, common_1.Get)('suggested'),
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Query)('limit')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", Promise)
+], UsersController.prototype, "getSuggestedUsers", null);
+__decorate([
+    (0, common_1.Get)('suggested/public'),
+    __param(0, (0, common_1.Query)('limit')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], UsersController.prototype, "getPublicSuggestedUsers", null);
+__decorate([
+    (0, common_1.Get)('u/:username'),
+    (0, common_1.UseGuards)(optional_jwt_auth_guard_1.OptionalJwtAuthGuard),
+    __param(0, (0, common_1.Param)('username')),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], UsersController.prototype, "getUserByUsername", null);
+__decorate([
     (0, common_1.Post)('follow/:id'),
+    (0, common_1.HttpCode)(200),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
     __param(0, (0, common_1.Req)()),
     __param(1, (0, common_1.Param)('id')),
@@ -258,17 +284,6 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", Promise)
 ], UsersController.prototype, "toggleFollow", null);
-__decorate([
-    (0, common_1.Get)(':userId/requotes'),
-    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
-    __param(0, (0, common_1.Param)('userId')),
-    __param(1, (0, common_1.Req)()),
-    __param(2, (0, common_1.Query)('cursor')),
-    __param(3, (0, common_1.Query)('limit')),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object, String, String]),
-    __metadata("design:returntype", Promise)
-], UsersController.prototype, "getRequotes", null);
 __decorate([
     (0, common_1.Get)('me/following'),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
@@ -289,6 +304,17 @@ __decorate([
     __metadata("design:paramtypes", [Object, String, String]),
     __metadata("design:returntype", Promise)
 ], UsersController.prototype, "getMyFollowers", null);
+__decorate([
+    (0, common_1.Get)(':userId/requotes'),
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    __param(0, (0, common_1.Param)('userId')),
+    __param(1, (0, common_1.Req)()),
+    __param(2, (0, common_1.Query)('cursor')),
+    __param(3, (0, common_1.Query)('limit')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object, String, String]),
+    __metadata("design:returntype", Promise)
+], UsersController.prototype, "getRequotes", null);
 __decorate([
     (0, common_1.Get)(':userId/followers'),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
@@ -314,6 +340,7 @@ __decorate([
 exports.UsersController = UsersController = __decorate([
     (0, common_1.Controller)('user'),
     (0, common_1.UseInterceptors)(response_interceptor_1.ResponseInterceptor),
-    __metadata("design:paramtypes", [users_service_1.UsersService])
+    __metadata("design:paramtypes", [users_service_1.UsersService,
+        account_deletion_service_1.AccountDeletionService])
 ], UsersController);
 //# sourceMappingURL=users.controller.js.map

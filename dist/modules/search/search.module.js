@@ -54,8 +54,8 @@ exports.SearchModule = SearchModule = __decorate([
     (0, common_1.Module)({
         imports: [
             mongoose_1.MongooseModule.forFeature([
-                { name: quote_model_1.default.name, schema: quote_model_1.QuoteSchema },
-                { name: user_model_1.default.name, schema: user_model_1.UserSchema },
+                { name: quote_model_1.default.modelName, schema: quote_model_1.QuoteSchema },
+                { name: user_model_1.default.modelName, schema: user_model_1.UserSchema },
             ]),
             cache_module_1.CacheModule,
         ],

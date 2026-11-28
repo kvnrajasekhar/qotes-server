@@ -1,27 +1,27 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { FilterQuery, Model, Types } from 'mongoose';
+import { FilterQuery, isObjectIdOrHexString, Model, Types } from 'mongoose';
 
 import type { IQuote } from '../../models/quote.model';
 import type { IFollow } from '../../models/follow.model';
-import type { IUserBlock } from '../../models/block.model';
+import { SafetyService } from '../safety/safety.service';
+import { QuoteViewerService } from '../quotes/quote-viewer.service';
 import type { IUserContentPreference } from '../../models/userContentPreference.model';
 import {
-  buildCursorQuery,
   buildCompoundCursorQuery,
+  decodeCursor,
   processPaginatedResults,
 } from '../../shared/utils/cursor.util';
-import { QuoteCacheService } from '../../infrastructure/cache/quote.cache';
 
 @Injectable()
 export class FeedsService {
   constructor(
     @InjectModel('Quote') private readonly quoteModel: Model<IQuote>,
     @InjectModel('Follow') private readonly followModel: Model<IFollow>,
-    @InjectModel('Block') private readonly blockModel: Model<IUserBlock>,
+    private readonly safety: SafetyService,
+    private readonly viewer: QuoteViewerService,
     @InjectModel('UserContentPreference')
-    private readonly preferenceModel: Model<IUserContentPreference>,
-    private readonly quoteCache: QuoteCacheService
+    private readonly preferenceModel: Model<IUserContentPreference>
   ) {}
 
   async getGlobalFeed({
@@ -33,61 +33,50 @@ export class FeedsService {
     cursor?: string | null;
     limit?: number;
   }) {
-    const fetchDbFeed = async () => {
-      const query: FilterQuery<IQuote> = { isHiddenBySystem: { $ne: true } };
+    const query: FilterQuery<IQuote> = { isHiddenBySystem: { $ne: true } };
 
-      if (userId) {
-        const [blocks, preferences] = await Promise.all([
-          this.blockModel.find({ $or: [{ blocker: userId }, { blocked: userId }] }).lean(),
-          this.preferenceModel.find({ userId }).lean(),
-        ]);
+    if (userId) {
+      const [blockedUserIds, preferences] = await Promise.all([
+        this.safety.blockedUserIds(userId),
+        this.preferenceModel.find({ userId }).lean(),
+      ]);
 
-        const blockedUserIds = blocks.map(b =>
-          b.blocker.toString() === userId.toString() ? b.blocked : b.blocker
-        );
+      const excludedQuoteIds = preferences
+        .filter(p => p.type === 'QUOTE')
+        .map(p => new Types.ObjectId(p.targetId));
+      const excludedAuthors = preferences
+        .filter(p => p.type === 'AUTHOR')
+        .map(p => new Types.ObjectId(p.targetId));
+      const excludedTags = preferences.filter(p => p.type === 'TAG').map(p => p.targetId);
 
-        const excludedQuoteIds = preferences
-          .filter(p => p.type === 'QUOTE')
-          .map(p => new Types.ObjectId(p.targetId));
-        const excludedAuthors = preferences
-          .filter(p => p.type === 'AUTHOR')
-          .map(p => new Types.ObjectId(p.targetId));
-        const excludedTags = preferences.filter(p => p.type === 'TAG').map(p => p.targetId);
+      const finalExcludedCreators = [
+        ...new Set([
+          ...blockedUserIds.map(id => id.toString()),
+          ...excludedAuthors.map(id => id.toString()),
+        ]),
+      ].map(id => new Types.ObjectId(id));
 
-        const finalExcludedCreators = [
-          ...new Set([
-            ...blockedUserIds.map(id => id.toString()),
-            ...excludedAuthors.map(id => id.toString()),
-          ]),
-        ].map(id => new Types.ObjectId(id));
-
-        if (excludedQuoteIds.length) query._id = { $nin: excludedQuoteIds };
-        if (finalExcludedCreators.length) query.creator = { $nin: finalExcludedCreators }; // Fixed from authorId to creator
-        if (excludedTags.length) query.tags = { $nin: excludedTags };
-      }
-
-      if (cursor) {
-        Object.assign(query, buildCursorQuery(cursor, 'createdAt', -1));
-      }
-
-      const quotes = await this.quoteModel
-        .find(query)
-        .sort({ createdAt: -1 })
-        .limit(limit + 1)
-        .populate('creator', 'username firstName lastName avatarUrl')
-        .lean();
-
-      const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt']);
-      return { quotes: data, pagination };
-    };
-
-    // Only use public cache when there is NO user-specific block/preference filtering
-    if (!userId) {
-      const page = this.extractPageFromCursor(cursor);
-      return await this.quoteCache.getGlobalFeed(page, fetchDbFeed);
+      if (excludedQuoteIds.length) query._id = { $nin: excludedQuoteIds };
+      if (finalExcludedCreators.length) query.creator = { $nin: finalExcludedCreators };
+      if (excludedTags.length) query.hashtags = { $nin: excludedTags };
     }
 
-    return await fetchDbFeed();
+    if (cursor) {
+      Object.assign(query, this.cursorQuery(cursor));
+    }
+
+    const quotes = await this.quoteModel
+      .find(query)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .populate('creator', 'username firstName lastName avatarUrl')
+      .lean();
+
+    const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt', '_id']);
+    return {
+      quotes: await this.viewer.serialize(data, userId),
+      pagination: { cursor: pagination.cursor, hasMore: pagination.hasMore },
+    };
   }
 
   async getFollowingFeed({
@@ -107,19 +96,10 @@ export class FeedsService {
     let followedUserIds = follows.map(f => f.following);
 
     if (!followedUserIds.length) {
-      return { quotes: [], pagination: { nextCursor: null, hasMore: false } };
+      return { quotes: [], pagination: { cursor: null, hasMore: false } };
     }
 
-    const blocks = await this.blockModel
-      .find({ $or: [{ blocker: userId }, { blocked: userId }] })
-      .lean();
-
-    const blockedIds = new Set(
-      blocks.map(b =>
-        b.blocker.toString() === userId.toString() ? b.blocked.toString() : b.blocker.toString()
-      )
-    );
-
+    const blockedIds = new Set((await this.safety.blockedUserIds(userId)).map(String));
     followedUserIds = followedUserIds.filter(id => !blockedIds.has(id.toString()));
 
     const preferences = await this.preferenceModel.find({ userId }).lean();
@@ -129,15 +109,15 @@ export class FeedsService {
     const excludedTags = preferences.filter(p => p.type === 'TAG').map(p => p.targetId);
 
     const query: FilterQuery<IQuote> = {
-      creator: { $in: followedUserIds }, // Fixed from author to creator
+      creator: { $in: followedUserIds },
       isHiddenBySystem: { $ne: true },
     };
 
     if (excludedQuoteIds.length) query._id = { $nin: excludedQuoteIds };
-    if (excludedTags.length) query.tags = { $nin: excludedTags };
+    if (excludedTags.length) query.hashtags = { $nin: excludedTags };
 
     if (cursor) {
-      Object.assign(query, buildCompoundCursorQuery(cursor, ['createdAt', '_id'], [-1, -1]));
+      Object.assign(query, this.cursorQuery(cursor));
     }
 
     const quotes = await this.quoteModel
@@ -149,7 +129,10 @@ export class FeedsService {
 
     const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt', '_id']);
 
-    return { quotes: data, pagination };
+    return {
+      quotes: await this.viewer.serialize(data, userId),
+      pagination: { cursor: pagination.cursor, hasMore: pagination.hasMore },
+    };
   }
 
   async getUserQuotes({
@@ -163,23 +146,9 @@ export class FeedsService {
     cursor?: string | null;
     limit?: number;
   }) {
-    if (viewerId) {
-      const isBlocked = await this.blockModel
-        .findOne({
-          $or: [
-            { blocker: viewerId, blocked: targetUserId },
-            { blocker: targetUserId, blocked: viewerId },
-          ],
-        })
-        .lean();
-
-      if (isBlocked) {
-        return {
-          quotes: [],
-          pagination: { nextCursor: null, hasMore: false },
-          isBlocked: true,
-        };
-      }
+    if (!isObjectIdOrHexString(targetUserId)) throw new BadRequestException('Invalid user ID');
+    if (viewerId && (await this.safety.isBlocked(viewerId, targetUserId))) {
+      return { quotes: [], pagination: { cursor: null, hasMore: false }, isBlocked: true };
     }
 
     const query: FilterQuery<IQuote> = {
@@ -188,19 +157,22 @@ export class FeedsService {
     };
 
     if (cursor) {
-      Object.assign(query, buildCursorQuery(cursor, 'createdAt', -1));
+      Object.assign(query, this.cursorQuery(cursor));
     }
 
     const quotes = await this.quoteModel
       .find(query)
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .limit(limit + 1)
       .populate('creator', 'username firstName lastName avatarUrl')
       .lean();
 
-    const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt']);
+    const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt', '_id']);
 
-    return { quotes: data, pagination };
+    return {
+      quotes: await this.viewer.serialize(data, viewerId),
+      pagination: { cursor: pagination.cursor, hasMore: pagination.hasMore },
+    };
   }
 
   async getDiscoverFeed({
@@ -216,19 +188,15 @@ export class FeedsService {
 
     if (userId) {
       // Fetch followed users, blocks, and content preferences in parallel
-      const [follows, blocks, preferences] = await Promise.all([
+      const [follows, blockedUserIds, preferences] = await Promise.all([
         this.followModel.find({ follower: userId }).select('following').lean() as Promise<
           Array<Pick<IFollow, 'following'>>
         >,
-        this.blockModel.find({ $or: [{ blocker: userId }, { blocked: userId }] }).lean(),
+        this.safety.blockedUserIds(userId),
         this.preferenceModel.find({ userId }).lean(),
       ]);
 
       const followedUserIds = follows.map(f => f.following.toString());
-
-      const blockedUserIds = blocks.map(b =>
-        b.blocker.toString() === userId.toString() ? b.blocked.toString() : b.blocker.toString()
-      );
 
       const excludedAuthors = preferences
         .filter(p => p.type === 'AUTHOR')
@@ -242,16 +210,21 @@ export class FeedsService {
 
       // Filter out self, followed users, blocked users, and excluded authors
       const excludedCreators = [
-        ...new Set([userId.toString(), ...followedUserIds, ...blockedUserIds, ...excludedAuthors]),
+        ...new Set([
+          userId.toString(),
+          ...followedUserIds,
+          ...blockedUserIds.map(String),
+          ...excludedAuthors,
+        ]),
       ].map(id => new Types.ObjectId(id));
 
       query.creator = { $nin: excludedCreators };
       if (excludedQuoteIds.length) query._id = { $nin: excludedQuoteIds };
-      if (excludedTags.length) query.tags = { $nin: excludedTags };
+      if (excludedTags.length) query.hashtags = { $nin: excludedTags };
     }
 
     if (cursor) {
-      Object.assign(query, buildCompoundCursorQuery(cursor, ['createdAt', '_id'], [-1, -1]));
+      Object.assign(query, this.cursorQuery(cursor));
     }
 
     const quotes = await this.quoteModel
@@ -263,16 +236,24 @@ export class FeedsService {
 
     const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt', '_id']);
 
-    return { quotes: data, pagination };
+    return {
+      quotes: await this.viewer.serialize(data, userId),
+      pagination: { cursor: pagination.cursor, hasMore: pagination.hasMore },
+    };
   }
 
-  private extractPageFromCursor(cursor: string | null): number {
-    if (!cursor) return 1;
+  private cursorQuery(cursor: string) {
     try {
-      const decoded = JSON.parse(Buffer.from(cursor, 'base64').toString());
-      return decoded.page || 1;
-    } catch {
-      return 1;
+      const { createdAt, _id } = decodeCursor(cursor);
+      if (typeof createdAt !== 'string' || Number.isNaN(Date.parse(createdAt))) {
+        throw new Error('Invalid cursor timestamp');
+      }
+      // Older global and profile feed cursors contain only a timestamp.
+      if (_id === undefined) return { createdAt: { $lt: createdAt } };
+      if (!isObjectIdOrHexString(_id)) throw new Error('Invalid cursor quote ID');
+      return buildCompoundCursorQuery(cursor, ['createdAt', '_id'], [-1, -1]);
+    } catch (cause) {
+      throw new BadRequestException('Invalid feed cursor', { cause });
     }
   }
 }

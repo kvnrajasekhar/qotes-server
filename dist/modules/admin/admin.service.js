@@ -48,6 +48,7 @@ let AdminService = class AdminService {
             .find(query)
             .sort({ createdAt: -1, _id: 1 })
             .limit(limit + 1)
+            .select('-imageUrl')
             .populate('creator', 'username email createdAt')
             .lean();
         const { data, pagination } = (0, cursor_util_1.processPaginatedResults)(quotes, limit, ['createdAt', '_id']);

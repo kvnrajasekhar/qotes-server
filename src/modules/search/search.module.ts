@@ -10,8 +10,8 @@ import { CacheModule } from '../../infrastructure/cache/cache.module';
 @Module({
   imports: [
     MongooseModule.forFeature([
-      { name: Quote.name, schema: QuoteSchema },
-      { name: User.name, schema: UserSchema },
+      { name: Quote.modelName, schema: QuoteSchema },
+      { name: User.modelName, schema: UserSchema },
     ]),
     CacheModule,
   ],

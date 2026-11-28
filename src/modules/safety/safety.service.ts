@@ -1,6 +1,13 @@
-import { Injectable, BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { ClientSession, isObjectIdOrHexString, Model } from 'mongoose';
 
 import { IUserBlock } from '../../models/block.model';
 import { IReport } from '../../models/report.model';
@@ -8,6 +15,13 @@ import { IUser } from '../../models/user.model';
 import { IQuote } from '../../models/quote.model';
 import { IFollow } from '../../models/follow.model';
 import { IReportStats } from '../../models/reportStats.model';
+import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
+
+export type ReportTarget = (
+  | { targetType: 'user'; targetId: string; reason: string; username?: never }
+  | { targetType: 'quote'; targetId: string; reason: string; username?: never }
+  | { username: string; reason?: string; targetType?: never; targetId?: never }
+) & { details?: string };
 
 @Injectable()
 export class SafetyService {
@@ -17,89 +31,182 @@ export class SafetyService {
     @InjectModel('User') private readonly userModel: Model<IUser>,
     @InjectModel('Quote') private readonly quoteModel: Model<IQuote>,
     @InjectModel('Follow') private readonly followModel: Model<IFollow>,
-    @InjectModel('ReportStats')
-    private readonly reportStatsModel: Model<IReportStats>
+    @InjectModel('ReportStats') private readonly reportStatsModel: Model<IReportStats>,
+    private readonly cacheInvalidation: CacheInvalidationService
   ) {}
 
-  async toggleBlockUser(blockerId: string, blockedId: string) {
-    if (blockerId.toString() === blockedId.toString()) {
-      throw new BadRequestException('Users cannot block themselves');
-    }
+  // Serialize activity with account deletion and block changes.
+  async lockActiveUser(userId: string, session: ClientSession) {
+    const user = await this.userModel.updateOne(
+      { _id: userId, isBanned: { $ne: true } },
+      { $currentDate: { updatedAt: true } },
+      { session, timestamps: false }
+    );
+    if (!user.matchedCount) throw new UnauthorizedException('User account is unavailable');
+  }
 
-    const existingBlock = await this.blockModel.findOne({
-      blocker: blockerId,
-      blocked: blockedId,
-    });
+  async blockedUserIds(userId: string, session?: ClientSession) {
+    const blocks = await this.blockModel
+      .find({
+        $or: [{ blocker: userId }, { blocked: userId }],
+      })
+      .session(session ?? null)
+      .lean();
+    return blocks.map(block => (String(block.blocker) === userId ? block.blocked : block.blocker));
+  }
 
-    if (existingBlock) {
-      await this.blockModel.deleteOne({ _id: existingBlock._id });
-      return { blocked: false };
-    } else {
-      const session = await this.blockModel.startSession();
-      session.startTransaction();
-      try {
-        await this.blockModel.create([{ blocker: blockerId, blocked: blockedId }], {
-          session,
-        });
+  async isBlocked(userId: string, targetId: string, session?: ClientSession) {
+    return Boolean(
+      await this.blockModel
+        .exists({
+          $or: [
+            { blocker: userId, blocked: targetId },
+            { blocker: targetId, blocked: userId },
+          ],
+        })
+        .session(session ?? null)
+    );
+  }
 
-        await this.followModel.deleteMany(
-          {
-            $or: [
-              { follower: blockerId, following: blockedId },
-              { follower: blockedId, following: blockerId },
-            ],
-          },
-          { session }
-        );
-
-        await session.commitTransaction();
-        return { blocked: true };
-      } catch (error) {
-        await session.abortTransaction();
-        throw error;
-      } finally {
-        await session.endSession();
-      }
+  async assertCanInteract(userId: string, targetId?: string, session?: ClientSession) {
+    if (targetId && userId !== targetId && (await this.isBlocked(userId, targetId, session))) {
+      throw new ForbiddenException('Interaction blocked');
     }
   }
 
-  async report(reporterId: string, targetType: string, targetId: string, reason: string) {
-    try {
-      await this.reportModel.create({
-        reporterId,
-        targetType,
-        targetId,
-        reason,
+  async setBlock(blocker: string, targetId: string, blocked: boolean) {
+    if (!isObjectIdOrHexString(targetId)) throw new BadRequestException('Invalid user ID');
+    targetId = targetId.toLowerCase();
+    if (blocker === targetId) throw new BadRequestException('Users cannot block themselves');
+
+    const filter = { blocker, blocked: targetId };
+    if (!blocked) {
+      await this.blockModel.deleteOne(filter);
+    } else {
+      await this.blockModel.db.transaction(async session => {
+        await this.lockActiveUser(blocker, session);
+        if (!(await this.userModel.exists({ _id: targetId }).session(session))) {
+          throw new NotFoundException('User not found');
+        }
+
+        const outgoing = await this.followModel.deleteOne(
+          { follower: blocker, following: targetId },
+          { session }
+        );
+        const incoming = await this.followModel.deleteOne(
+          { follower: targetId, following: blocker },
+          { session }
+        );
+        // Write the same user records as follow toggles so concurrent changes retry.
+        await this.userModel.updateOne(
+          { _id: blocker },
+          {
+            $inc: {
+              'stats.followingCount': -outgoing.deletedCount,
+              'stats.followerCount': -incoming.deletedCount,
+            },
+          },
+          { session }
+        );
+        await this.userModel.updateOne(
+          { _id: targetId },
+          {
+            $inc: {
+              'stats.followingCount': -incoming.deletedCount,
+              'stats.followerCount': -outgoing.deletedCount,
+            },
+          },
+          { session }
+        );
+        await this.blockModel.updateOne(
+          filter,
+          { $setOnInsert: filter },
+          { upsert: true, session }
+        );
       });
+    }
 
-      const stats = await this.reportStatsModel.findOneAndUpdate(
-        { targetId },
-        {
-          targetType,
-          $inc: { totalReports: 1 },
-          lastReportedAt: new Date(),
-          status: 'PENDING',
-        },
-        { upsert: true, new: true }
-      );
+    this.cacheInvalidation.emitFollowToggled(blocker, targetId);
+    this.cacheInvalidation.emitFollowToggled(targetId, blocker);
+    return { blocked };
+  }
 
-      if (stats.totalReports >= 10) {
-        await this.quoteModel.findByIdAndUpdate(targetId, {
-          isHiddenBySystem: true,
-        });
+  async report(reporterId: string, body: ReportTarget) {
+    const {
+      username,
+      targetType,
+      targetId,
+      reason,
+      details,
+    }: {
+      username?: string;
+      targetType?: string;
+      targetId?: string;
+      reason?: string;
+      details?: string;
+    } = body ?? {};
+    const legacy =
+      typeof username === 'string' && targetType === undefined && targetId === undefined;
+    if (
+      (!legacy &&
+        (username !== undefined ||
+          (targetType !== 'quote' && targetType !== 'user') ||
+          typeof targetId !== 'string' ||
+          !isObjectIdOrHexString(targetId))) ||
+      ((!legacy || reason !== undefined) &&
+        (typeof reason !== 'string' || !reason.trim() || reason.length > 500)) ||
+      (details !== undefined && (typeof details !== 'string' || details.length > 2000)) ||
+      (legacy && (!username.trim() || username.length > 100))
+    )
+      throw new BadRequestException('Invalid report target, reason, or details');
+
+    const type = targetType === 'quote' ? 'QUOTE' : 'USER';
+    try {
+      return await this.reportModel.db.transaction(async session => {
+        await this.lockActiveUser(reporterId, session);
+        const targetQuery =
+          type === 'QUOTE'
+            ? this.quoteModel.exists({ _id: targetId })
+            : this.userModel.exists(legacy ? { username: username.trim() } : { _id: targetId });
+        const target = await targetQuery.session(session);
+        if (!target) throw new NotFoundException('Report target not found');
+
+        const [report] = await this.reportModel.create(
+          [
+            {
+              reporterId,
+              targetId: target._id,
+              targetType: type,
+              reason: reason?.trim(),
+              details: details?.trim(),
+            },
+          ],
+          { session }
+        );
+        const stats = await this.reportStatsModel.findOneAndUpdate(
+          { targetId: target._id },
+          {
+            targetType: type,
+            $inc: { totalReports: 1 },
+            lastReportedAt: new Date(),
+            status: 'PENDING',
+          },
+          { upsert: true, new: true, session }
+        );
+        if (type === 'QUOTE' && stats.totalReports >= 10) {
+          await this.quoteModel.updateOne(
+            { _id: target._id },
+            { isHiddenBySystem: true },
+            { session }
+          );
+        }
+        return { reportId: report._id, status: stats.status };
+      });
+    } catch (error) {
+      if (error?.code === 11000 && error?.keyPattern?.reporterId) {
+        throw new ConflictException('Already reported');
       }
-
-      return stats;
-    } catch (err: unknown) {
-      if (
-        typeof err === 'object' &&
-        err !== null &&
-        'code' in err &&
-        (err as { code?: number }).code === 11000
-      ) {
-        throw new ConflictException('Already reported.');
-      }
-      throw err;
+      throw error;
     }
   }
 }

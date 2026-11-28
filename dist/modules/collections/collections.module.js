@@ -40,6 +40,9 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CollectionsModule = void 0;
+const auth_module_1 = require("../auth/auth.module");
+const safety_module_1 = require("../safety/safety.module");
+const quote_viewer_module_1 = require("../quotes/quote-viewer.module");
 const common_1 = require("@nestjs/common");
 const mongoose_1 = require("@nestjs/mongoose");
 const collections_controller_1 = require("./collections.controller");
@@ -54,10 +57,13 @@ exports.CollectionsModule = CollectionsModule;
 exports.CollectionsModule = CollectionsModule = __decorate([
     (0, common_1.Module)({
         imports: [
+            auth_module_1.AuthModule,
+            safety_module_1.SafetyModule,
+            quote_viewer_module_1.QuoteViewerModule,
             mongoose_1.MongooseModule.forFeature([
-                { name: collections_model_1.default.name, schema: collections_model_1.CollectionSchema },
-                { name: collectionItem_model_1.default.name, schema: collectionItem_model_1.CollectionItemSchema },
-                { name: quote_model_1.default.name, schema: quote_model_1.QuoteSchema },
+                { name: collections_model_1.default.modelName, schema: collections_model_1.CollectionSchema },
+                { name: collectionItem_model_1.default.modelName, schema: collectionItem_model_1.CollectionItemSchema },
+                { name: quote_model_1.default.modelName, schema: quote_model_1.QuoteSchema },
             ]),
             cache_module_1.CacheModule,
         ],

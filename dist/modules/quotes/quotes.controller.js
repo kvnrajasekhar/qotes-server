@@ -22,13 +22,17 @@ let QuotesController = class QuotesController {
         this.quotesService = quotesService;
     }
     async createQuote(req, body) {
-        const { text, author, category, hashtags, taggedUsers, isRequote = false, parentQuoteId = null, isHiddenBySystem = false, } = body;
-        if (!isRequote && !text) {
-            throw new Error('Quote text is required');
+        const { text, author, category, hashtags, taggedUsers = [], isRequote = false, parentQuoteId = null, } = (body ?? {});
+        if (!isRequote && (typeof text !== 'string' || !text.trim())) {
+            throw new common_1.BadRequestException('Quote text is required');
         }
+        if (typeof isRequote !== 'boolean')
+            throw new common_1.BadRequestException('isRequote must be a boolean');
         if (isRequote && !parentQuoteId) {
-            throw new Error('Parent quote ID is required for requote');
+            throw new common_1.BadRequestException('Parent quote ID is required for requote');
         }
+        if (!Array.isArray(taggedUsers))
+            throw new common_1.BadRequestException('taggedUsers must be an array');
         const newQuote = await this.quotesService.createQuote({
             text: text || '',
             author,
@@ -38,61 +42,12 @@ let QuotesController = class QuotesController {
             creator: req.user.userId,
             isRequote,
             parentQuoteId,
-            isHiddenBySystem,
         });
-        if (!newQuote) {
-            throw new Error('Failed to create quote');
-        }
         return {
             success: true,
             statusCode: 201,
             message: isRequote ? 'Requote created successfully' : 'Quote created successfully',
             data: newQuote,
-        };
-    }
-    async getQuoteById(quoteId) {
-        const quote = await this.quotesService.getQuoteById(quoteId);
-        if (!quote) {
-            throw new Error('Quote not found');
-        }
-        return {
-            success: true,
-            statusCode: 200,
-            message: 'Quote retrieved successfully',
-            data: quote,
-        };
-    }
-    async getAllQuotes() {
-        const quotes = await this.quotesService.getAllQuotes();
-        return {
-            success: true,
-            statusCode: 200,
-            message: 'Quotes retrieved successfully',
-            data: quotes,
-        };
-    }
-    async updateQuote(quoteId, updateData) {
-        const updatedQuote = await this.quotesService.updateQuote(quoteId, updateData);
-        if (!updatedQuote) {
-            throw new Error('Quote not found or update failed');
-        }
-        return {
-            success: true,
-            statusCode: 200,
-            message: 'Quote updated successfully',
-            data: updatedQuote,
-        };
-    }
-    async deleteQuote(quoteId) {
-        const deletedQuote = await this.quotesService.deleteQuote(quoteId);
-        if (!deletedQuote) {
-            throw new Error('Quote not found or deletion failed');
-        }
-        return {
-            success: true,
-            statusCode: 200,
-            message: 'Quote deleted successfully',
-            data: deletedQuote,
         };
     }
     async getQuotesByUser(req, cursor, limit) {
@@ -112,6 +67,51 @@ let QuotesController = class QuotesController {
             data: userQuotes,
         };
     }
+    async getQuoteById(quoteId, req) {
+        const quote = await this.quotesService.getQuoteById(quoteId, req.user.userId);
+        if (!quote) {
+            throw new common_1.NotFoundException('Quote not found');
+        }
+        return {
+            success: true,
+            statusCode: 200,
+            message: 'Quote retrieved successfully',
+            data: quote,
+        };
+    }
+    async getAllQuotes(req) {
+        const quotes = await this.quotesService.getAllQuotes(req.user.userId);
+        return {
+            success: true,
+            statusCode: 200,
+            message: 'Quotes retrieved successfully',
+            data: quotes,
+        };
+    }
+    async updateQuote(req, quoteId, updateData) {
+        const updatedQuote = await this.quotesService.updateQuote(quoteId, req.user.userId, updateData);
+        if (!updatedQuote) {
+            throw new common_1.NotFoundException('Quote not found or update failed');
+        }
+        return {
+            success: true,
+            statusCode: 200,
+            message: 'Quote updated successfully',
+            data: updatedQuote,
+        };
+    }
+    async deleteQuote(quoteId, req) {
+        const deletedQuote = await this.quotesService.deleteQuote(quoteId, req.user.userId);
+        if (!deletedQuote) {
+            throw new common_1.NotFoundException('Quote not found or deletion failed');
+        }
+        return {
+            success: true,
+            statusCode: 200,
+            message: 'Quote deleted successfully',
+            data: deletedQuote,
+        };
+    }
 };
 exports.QuotesController = QuotesController;
 __decorate([
@@ -123,34 +123,6 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], QuotesController.prototype, "createQuote", null);
 __decorate([
-    (0, common_1.Get)(':id'),
-    __param(0, (0, common_1.Param)('id')),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
-    __metadata("design:returntype", Promise)
-], QuotesController.prototype, "getQuoteById", null);
-__decorate([
-    (0, common_1.Get)(),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", []),
-    __metadata("design:returntype", Promise)
-], QuotesController.prototype, "getAllQuotes", null);
-__decorate([
-    (0, common_1.Patch)(':id'),
-    __param(0, (0, common_1.Param)('id')),
-    __param(1, (0, common_1.Body)()),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
-    __metadata("design:returntype", Promise)
-], QuotesController.prototype, "updateQuote", null);
-__decorate([
-    (0, common_1.Delete)(':id'),
-    __param(0, (0, common_1.Param)('id')),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
-    __metadata("design:returntype", Promise)
-], QuotesController.prototype, "deleteQuote", null);
-__decorate([
     (0, common_1.Get)('me'),
     __param(0, (0, common_1.Request)()),
     __param(1, (0, common_1.Query)('cursor')),
@@ -159,6 +131,38 @@ __decorate([
     __metadata("design:paramtypes", [Object, String, String]),
     __metadata("design:returntype", Promise)
 ], QuotesController.prototype, "getQuotesByUser", null);
+__decorate([
+    (0, common_1.Get)(':id'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Request)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], QuotesController.prototype, "getQuoteById", null);
+__decorate([
+    (0, common_1.Get)(),
+    __param(0, (0, common_1.Request)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], QuotesController.prototype, "getAllQuotes", null);
+__decorate([
+    (0, common_1.Patch)(':id'),
+    __param(0, (0, common_1.Request)()),
+    __param(1, (0, common_1.Param)('id')),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, Object]),
+    __metadata("design:returntype", Promise)
+], QuotesController.prototype, "updateQuote", null);
+__decorate([
+    (0, common_1.Delete)(':id'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Request)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], QuotesController.prototype, "deleteQuote", null);
 exports.QuotesController = QuotesController = __decorate([
     (0, common_1.Controller)('quote'),
     (0, common_1.UseInterceptors)(response_interceptor_1.ResponseInterceptor),

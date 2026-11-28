@@ -7,6 +7,8 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SafetyModule = void 0;
+const auth_module_1 = require("../auth/auth.module");
+const cache_module_1 = require("../../infrastructure/cache/cache.module");
 const safety_controller_1 = require("./safety.controller");
 const safety_service_1 = require("./safety.service");
 const common_1 = require("@nestjs/common");
@@ -23,13 +25,15 @@ exports.SafetyModule = SafetyModule;
 exports.SafetyModule = SafetyModule = __decorate([
     (0, common_1.Module)({
         imports: [
+            auth_module_1.AuthModule,
+            cache_module_1.CacheModule,
             mongoose_1.MongooseModule.forFeature([
-                { name: "Block", schema: block_model_1.UserBlockSchema },
-                { name: "Report", schema: report_model_1.reportSchema },
-                { name: "User", schema: user_model_1.UserSchema },
-                { name: "Quote", schema: quote_model_1.QuoteSchema },
-                { name: "Follow", schema: follow_model_1.FollowSchema },
-                { name: "ReportStats", schema: reportStats_model_1.reportStatsSchema },
+                { name: 'Block', schema: block_model_1.UserBlockSchema },
+                { name: 'Report', schema: report_model_1.reportSchema },
+                { name: 'User', schema: user_model_1.UserSchema },
+                { name: 'Quote', schema: quote_model_1.QuoteSchema },
+                { name: 'Follow', schema: follow_model_1.FollowSchema },
+                { name: 'ReportStats', schema: reportStats_model_1.reportStatsSchema },
             ]),
         ],
         controllers: [safety_controller_1.SafetyController],

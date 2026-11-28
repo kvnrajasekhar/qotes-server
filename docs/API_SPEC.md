@@ -341,7 +341,6 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
   taggedUsers?: string[];     // Optional, array of user IDs to mention
   isRequote?: boolean;        // Optional, default false
   parentQuoteId?: string;     // Required if isRequote is true
-  isHiddenBySystem?: boolean; // Optional, default false (admin only)
 }
 ```
 
@@ -378,7 +377,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 ### 3.2 Get Quote by ID
 
 **Endpoint**: `GET /v1/quote/:id`  
-**Authentication**: None (public)  
+**Authentication**: Bearer JWT
 **Rate Limit**: 30 requests per minute
 
 **Request Parameters**:
@@ -857,7 +856,19 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 ---
 
+### Quote viewer state
+
+The signed-in feed, quote detail, and bookmark item routes include
+`userReaction` (the canonical reaction type or `null`), `isSaved`
+(whether the quote is in the viewer's Bookmarks), and `echoId` (the ID of
+the viewer's requote or `null`). Feed and bookmark responses use
+`pagination: { cursor, hasMore }`. Quote responses omit generated image URLs.
+
 ## 5. Reactions
+
+The authoritative reaction types are `insightful`, `empowering`, `resonant`,
+`artistic`, and `clap`. These keys are used in quote `reactions` counts and
+reaction `breakdown` responses. Unsupported type values return `400`.
 
 ### 5.1 Toggle Reaction
 
@@ -890,6 +901,7 @@ type removes it, while selecting another type switches the existing reaction.
   "data": {
     "quoteId": "507f1f77bcf86cd799439011",
     "userReaction": "insightful",
+    "action": "added",
     "breakdown": {
       "insightful": 12,
       "empowering": 19,
@@ -977,7 +989,7 @@ type removes it, while selecting another type switches the existing reaction.
       }
     ],
     "pagination": {
-      "nextCursor": "eyJjcmVhdGVkQXQiOiIyMDI2LTA5LTI1VDEwOjM1OjAwLjAwMFoiLCJfaWQiOiI1MDdmMWY3N2JjZjg2Y2Q3OTk0MzkwMTIifQ==",
+      "cursor": "eyJjcmVhdGVkQXQiOiIyMDI2LTA5LTI1VDEwOjM1OjAwLjAwMFoiLCJfaWQiOiI1MDdmMWY3N2JjZjg2Y2Q3OTk0MzkwMTIifQ==",
       "hasMore": true,
       "total": 42
     }
@@ -987,220 +999,26 @@ type removes it, while selecting another type switches the existing reaction.
 
 ---
 
-## 6. Collections
+## 6. Bookmarks
 
-### 6.1 Get User Collections
+All routes require a Bearer JWT. The server creates the private `Bookmarks`
+collection on first use. Its `isDefault` field is `true`. Use `default` or
+the owned collection's `_id` wherever `:id` appears. Unknown collections
+and collections owned by another user return `404`.
 
-**Endpoint**: `GET /v1/collections`  
-**Authentication**: Bearer JWT  
-**Rate Limit**: 30 requests per minute
+| Method and path | Success | Response `data` |
+| --- | --- | --- |
+| `GET /v1/collections` | `200` | `{ collections, total }`. Each collection includes `_id`, `name`, `description`, `isPrivate`, `isDefault`, `itemCount`, and `createdAt`. |
+| `GET /v1/collections/:id/items?cursor&limit` | `200` | `{ items: Quote[], pagination: { cursor, hasMore } }` |
+| `POST /v1/collections/:id/items` | `201` | `{ collectionId, quoteId, addedAt }` |
+| `DELETE /v1/collections/:id/items/:quoteId` | `200` | `{ collectionId, quoteId }` |
 
-**Success Response (200)**:
-
-```json
-{
-  "success": true,
-  "statusCode": 200,
-  "message": "Collections retrieved successfully",
-  "data": {
-    "collections": [
-      {
-        "_id": "507f1f77bcf86cd799439013",
-        "name": "Bookmarks",
-        "description": "My saved quotes",
-        "isPrivate": true,
-        "isDefault": true,
-        "itemCount": 15,
-        "createdAt": "2026-09-20T10:30:00.000Z"
-      },
-      {
-        "_id": "507f1f77bcf86cd799439014",
-        "name": "Philosophy",
-        "description": "Philosophical quotes",
-        "isPrivate": false,
-        "isDefault": false,
-        "itemCount": 8,
-        "createdAt": "2026-09-22T15:45:00.000Z"
-      }
-    ],
-    "total": 2
-  }
-}
-```
-
-### 6.2 Create Collection
-
-**Endpoint**: `POST /v1/collections`  
-**Authentication**: Bearer JWT  
-**Rate Limit**: 10 requests per minute
-
-**Request Body**:
-
-```typescript
-{
-  name: string;         // Required, 1-50 characters
-  description?: string; // Optional, max 200 characters
-  isPrivate?: boolean;  // Optional, default false
-}
-```
-
-**Success Response (201)**:
-
-```json
-{
-  "success": true,
-  "statusCode": 201,
-  "message": "Collection created successfully",
-  "data": {
-    "_id": "507f1f77bcf86cd799439014",
-    "name": "Philosophy",
-    "description": "Philosophical quotes",
-    "isPrivate": false,
-    "isDefault": false,
-    "itemCount": 0,
-    "createdAt": "2026-09-25T10:30:00.000Z"
-  }
-}
-```
-
-**Error Responses**:
-
-- `400`: Validation errors
-- `401`: Invalid authentication token
-- `409`: Collection name already exists for user
-
-### 6.3 Get Collection Items
-
-**Endpoint**: `GET /v1/collections/:id/items`  
-**Authentication**: Bearer JWT  
-**Rate Limit**: 30 requests per minute
-
-**Request Parameters**:
-
-- `id`: Collection ID
-
-**Request Query Parameters**:
-
-```typescript
-{
-  cursor?: string;     // Optional, pagination cursor
-  limit?: number;     // Optional, default 20, max 100
-}
-```
-
-**Success Response (200)**:
-
-```json
-{
-  "success": true,
-  "statusCode": 200,
-  "message": "Collection items retrieved",
-  "data": {
-    "collection": {
-      "_id": "507f1f77bcf86cd799439014",
-      "name": "Philosophy",
-      "description": "Philosophical quotes",
-      "isPrivate": false
-    },
-    "items": [
-      {
-        "_id": "507f1f77bcf86cd799439011",
-        "text": "The only way to do great work is to love what you do.",
-        "author": "Steve Jobs",
-        "creator": {
-          "_id": "507f1f77bcf86cd799439012",
-          "username": "stevejobs",
-          "avatarUrl": "https://cdn.qotes.com/avatars/stevejobs.jpg"
-        },
-        "addedAt": "2026-09-25T10:30:00.000Z"
-      }
-    ],
-    "pagination": {
-      "cursor": "eyJpZCI6IjUwN2YxZjc3YmNmODZjZDc5OTQzOTAxMSIsImFkZGVkQXQiOiIyMDI2LTA5LTI1VDEwOjMwOjAwLjAwMFoifQ==",
-      "hasMore": true,
-      "total": 8
-    }
-  }
-}
-```
-
-**Error Responses**:
-
-- `401`: Invalid authentication token
-- `403`: Not authorized to access this collection
-- `404`: Collection not found
-
-### 6.4 Add Item to Collection
-
-**Endpoint**: `POST /v1/collections/:id/items`  
-**Authentication**: Bearer JWT  
-**Rate Limit**: 20 requests per minute
-
-**Request Parameters**:
-
-- `id`: Collection ID
-
-**Request Body**:
-
-```typescript
-{
-  quoteId: string; // Required, quote ID to add
-}
-```
-
-**Success Response (201)**:
-
-```json
-{
-  "success": true,
-  "statusCode": 201,
-  "message": "Item added to collection",
-  "data": {
-    "collectionId": "507f1f77bcf86cd799439014",
-    "quoteId": "507f1f77bcf86cd799439011",
-    "addedAt": "2026-09-25T10:30:00.000Z"
-  }
-}
-```
-
-**Error Responses**:
-
-- `400`: Validation errors
-- `401`: Invalid authentication token
-- `403`: Not authorized to modify this collection
-- `404`: Collection or quote not found
-- `409`: Quote already in collection
-
-### 6.5 Remove Item from Collection
-
-**Endpoint**: `DELETE /v1/collections/:id/items/:quoteId`  
-**Authentication**: Bearer JWT  
-**Rate Limit**: 20 requests per minute
-
-**Request Parameters**:
-
-- `id`: Collection ID
-- `quoteId`: Quote ID to remove
-
-**Success Response (200)**:
-
-```json
-{
-  "success": true,
-  "statusCode": 200,
-  "message": "Item removed from collection",
-  "data": {
-    "collectionId": "507f1f77bcf86cd799439014",
-    "quoteId": "507f1f77bcf86cd799439011"
-  }
-}
-```
-
-**Error Responses**:
-
-- `401`: Invalid authentication token
-- `403`: Not authorized to modify this collection
-- `404`: Collection or item not found
+Send `{ "quoteId": "..." }` to save a quote. Saving the same quote to the
+same collection returns `409`. A missing quote or bookmark returns `404`.
+Saving a blocked user's quote returns `403`. Quote items are ordered by
+when they were saved, most recent first. `limit` defaults to 20 and accepts
+integers from 1 to 100. Pass the opaque `pagination.cursor` as the next
+request's `cursor`. The final page returns `cursor: null`.
 
 ---
 
@@ -1371,12 +1189,39 @@ type removes it, while selecting another type switches the existing reaction.
 
 ---
 
+### 7.5 Block and Unblock
+
+`POST /v1/safety/block/:userId` and `DELETE /v1/safety/block/:userId`
+require a Bearer JWT and return `200` with `{ blocked: true }` and
+`{ blocked: false }`, respectively. Both operations are safe to retry.
+Blocking removes follows in both directions. Blocked users' quotes are
+excluded from signed-in feeds and bookmarks. Following, reacting, saving,
+and requoting across a block return `403`.
+
+### 7.6 Report a User or Quote
+
+`POST /v1/safety/report` requires a Bearer JWT and returns `201` with
+`{ reportId, status: 'PENDING' }` in `data`.
+
+```typescript
+type ReportRequest =
+  | { targetType: 'user'; targetId: string; reason: string; details?: string }
+  | { targetType: 'quote'; targetId: string; reason: string; details?: string };
+```
+
+`targetId` is a MongoDB ObjectId string. `reason` accepts up to 500
+characters and `details` accepts up to 2,000. Existing clients can send
+`{ username, reason? }` to report a user. Invalid input returns `400`,
+an unknown target returns `404`, and a duplicate report returns `409`.
+
+---
+
 ## 8. Users
 
 ### 8.1 Get User Profile
 
 **Endpoint**: `GET /v1/user/u/:username`  
-**Authentication**: None (public)  
+**Authentication**: Optional Bearer JWT. For a signed-in viewer, `isBlocked` is true if either user has blocked the other.
 **Rate Limit**: 30 requests per minute
 
 **Request Parameters**:
@@ -1560,6 +1405,14 @@ avatar: File (image/*, max 5MB)
   }
 }
 ```
+
+### 8.6 Delete Current Account
+
+`DELETE /v1/user/profile/me` requires a Bearer JWT and returns `204`.
+It deletes the account and owned content, removes bookmarks and other
+account activity, revokes refresh tokens, and clears the refresh cookie.
+Other users' replies and requotes are detached from deleted content.
+Avatar removal from Cloudinary is best effort after the database commit.
 
 ---
 

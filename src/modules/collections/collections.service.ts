@@ -1,143 +1,176 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
-
+import { isObjectIdOrHexString, Model, PipelineStage, Types } from 'mongoose';
 import Collection, { ICollection } from '../../models/collections.model';
 import CollectionItem, { ICollectionItem } from '../../models/collectionItem.model';
 import Quote, { IQuote } from '../../models/quote.model';
-import { buildCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
-import { CollectionsCacheService } from '../../infrastructure/cache/collections.cache';
+import { decodeCursor, processPaginatedResults } from '../../shared/utils/cursor.util';
 import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
+import { QuoteViewerService } from '../quotes/quote-viewer.service';
+import { SafetyService } from '../safety/safety.service';
 
 @Injectable()
 export class CollectionsService {
   constructor(
-    @InjectModel(Collection.name) private collectionModel: Model<ICollection>,
-    @InjectModel(CollectionItem.name)
-    private collectionItemModel: Model<ICollectionItem>,
-    @InjectModel(Quote.name) private quoteModel: Model<IQuote>,
-    private readonly collectionsCache: CollectionsCacheService,
+    @InjectModel(Collection.modelName) private readonly collections: Model<ICollection>,
+    @InjectModel(CollectionItem.modelName) private readonly items: Model<ICollectionItem>,
+    @InjectModel(Quote.modelName) private readonly quotes: Model<IQuote>,
+    private readonly viewer: QuoteViewerService,
+    private readonly safety: SafetyService,
     private readonly cacheInvalidation: CacheInvalidationService
   ) {}
 
-  async getUserCollections({
-    userId,
-    cursor = null,
-    limit = 20,
-  }: {
-    userId: string;
-    cursor?: string | null;
-    limit?: number;
-  }) {
-    // Use cache for user collections
-    return await this.collectionsCache.getUserCollections(userId, async () => {
-      const query: Record<string, unknown> = { owner: userId };
+  private async getDefault(owner: string) {
+    const filter = { owner, isDefault: true };
+    const existing = await this.collections.findOne(filter).lean();
+    if (existing?.isPrivate && existing.name === 'Bookmarks') return existing;
 
-      if (cursor) {
-        Object.assign(query, buildCursorQuery(cursor, 'createdAt', -1));
-      }
-
-      const collections = await this.collectionModel
-        .find(query)
-        .select('name isPrivate isDefault createdAt')
-        .sort({ isDefault: -1, createdAt: -1 })
-        .limit(limit + 1)
+    return this.collections.db.transaction(async session => {
+      await this.safety.lockActiveUser(owner, session);
+      return this.collections
+        .findOneAndUpdate(
+          filter,
+          { $set: { name: 'Bookmarks', isPrivate: true } },
+          { upsert: true, new: true, session }
+        )
         .lean();
-
-      const { data, pagination } = processPaginatedResults(collections, limit, ['createdAt']);
-
-      return {
-        collections: data,
-        pagination,
-      };
     });
   }
 
-  async getCollectionDetails({
-    collectionId,
-    cursor = null,
-    limit = 20,
-  }: {
-    collectionId: string;
-    cursor?: string | null;
-    limit?: number;
-  }) {
-    // Use cache for collection items
-    return await this.collectionsCache.getCollectionItems(collectionId, async () => {
-      const query: Record<string, unknown> = { collectionId };
-
-      if (cursor) {
-        Object.assign(query, buildCursorQuery(cursor, 'addedAt', -1));
-      }
-
-      const items = await this.collectionItemModel
-        .find(query)
-        .sort({ addedAt: -1 })
-        .limit(limit + 1)
-        .populate({
-          path: 'quoteId',
-          select: 'text author category reactions likes saves requotes createdAt',
-        })
-        .lean();
-
-      const { data, pagination } = processPaginatedResults(items, limit, ['addedAt']);
-
-      return {
-        items: data.map((i: { quoteId: unknown }) => i.quoteId),
-        pagination,
-      };
-    });
+  private async resolveCollection(owner: string, id: string) {
+    if (id === 'default') return this.getDefault(owner);
+    if (!isObjectIdOrHexString(id)) throw new BadRequestException('Invalid collection ID');
+    const collection = await this.collections.findOne({ _id: id, owner }).lean();
+    if (!collection) throw new NotFoundException('Collection not found');
+    return collection;
   }
 
-  async toggleSave(userId: string, quoteId: string, collectionId: string | null = null) {
-    let targetCollectionId = collectionId;
+  async getUserCollections(owner: string) {
+    await this.getDefault(owner);
+    const collections = await this.collections
+      .find({ owner })
+      .select('name description isPrivate isDefault createdAt')
+      .sort({ isDefault: -1, createdAt: -1 })
+      .lean();
+    const counts = await this.items.aggregate<{ _id: Types.ObjectId; count: number }>([
+      { $match: { collectionId: { $in: collections.map(collection => collection._id) } } },
+      { $group: { _id: '$collectionId', count: { $sum: 1 } } },
+    ]);
+    const itemCounts = new Map(counts.map(row => [String(row._id), row.count]));
+    return {
+      collections: collections.map(collection => ({
+        ...collection,
+        itemCount: itemCounts.get(String(collection._id)) ?? 0,
+      })),
+      total: collections.length,
+    };
+  }
 
-    if (!targetCollectionId) {
-      let defaultCollection = await this.collectionModel.findOne({
-        owner: userId,
-        isDefault: true,
-      });
-      if (!defaultCollection) {
-        defaultCollection = await this.collectionModel.create({
-          owner: userId,
-          name: 'Saved',
-          isPrivate: true,
-          isDefault: true,
-        });
+  async getItems(owner: string, id: string, cursor?: string, rawLimit?: string) {
+    const limit = rawLimit === undefined ? 20 : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new BadRequestException('Limit must be an integer between 1 and 100');
+    }
+    const match: PipelineStage.Match['$match'] = {};
+    if (cursor !== undefined) {
+      try {
+        const decoded = decodeCursor(cursor);
+        if (
+          typeof decoded.addedAt !== 'string' ||
+          Number.isNaN(Date.parse(decoded.addedAt)) ||
+          typeof decoded._id !== 'string' ||
+          !isObjectIdOrHexString(decoded._id)
+        ) {
+          throw new Error('Invalid cursor data');
+        }
+        const addedAt = new Date(decoded.addedAt);
+        match.$or = [
+          { addedAt: { $lt: addedAt } },
+          { addedAt, _id: { $lt: new Types.ObjectId(decoded._id) } },
+        ];
+      } catch (error) {
+        throw new BadRequestException('Invalid collection cursor', { cause: error });
       }
-      targetCollectionId = defaultCollection._id.toString();
-    } else {
-      const isOwner = await this.collectionModel.exists({
-        _id: targetCollectionId,
-        owner: userId,
+    }
+
+    const collection = await this.resolveCollection(owner, id);
+    const blocked = await this.safety.blockedUserIds(owner);
+    match.collectionId = collection._id;
+    const rows = await this.items.aggregate<{ _id: Types.ObjectId; addedAt: Date; quote: IQuote }>([
+      { $match: match },
+      { $sort: { addedAt: -1, _id: -1 } },
+      {
+        $lookup: {
+          from: this.quotes.collection.name,
+          localField: 'quoteId',
+          foreignField: '_id',
+          as: 'quote',
+        },
+      },
+      { $unwind: '$quote' },
+      { $match: { 'quote.isHiddenBySystem': { $ne: true }, 'quote.creator': { $nin: blocked } } },
+      { $limit: limit + 1 },
+    ]);
+    const { data, pagination } = processPaginatedResults(rows, limit, ['addedAt', '_id']);
+    const quotes = await this.quotes.populate(
+      data.map(row => row.quote),
+      {
+        path: 'creator',
+        select: 'username firstName lastName avatarUrl',
+      }
+    );
+    return {
+      items: await this.viewer.serialize(quotes, owner),
+      pagination: { cursor: pagination.cursor, hasMore: pagination.hasMore },
+    };
+  }
+
+  async addItem(owner: string, id: string, quoteId: string) {
+    if (!isObjectIdOrHexString(quoteId)) throw new BadRequestException('Invalid quote ID');
+    const { _id: collectionId } = await this.resolveCollection(owner, id);
+    try {
+      const item = await this.items.db.transaction(async session => {
+        await this.safety.lockActiveUser(owner, session);
+        const quote = await this.quotes
+          .findOne({ _id: quoteId, isHiddenBySystem: { $ne: true } })
+          .select('creator')
+          .session(session)
+          .lean();
+        if (!quote) throw new NotFoundException('Quote not found');
+        await this.safety.assertCanInteract(owner, quote.creator?.toString(), session);
+
+        const [created] = await this.items.create([{ collectionId, quoteId }], { session });
+        await this.quotes.updateOne({ _id: quoteId }, { $inc: { saves: 1 } }, { session });
+        return created;
       });
-      if (!isOwner) throw new UnauthorizedException('Unauthorized');
+      this.cacheInvalidation.emitCollectionUpdated(String(collectionId), owner);
+      this.cacheInvalidation.emitQuoteUpdated(quoteId);
+      return { collectionId, quoteId, addedAt: item.addedAt };
+    } catch (error) {
+      if (error?.code === 11000) throw new ConflictException('Quote already saved');
+      throw error;
     }
+  }
 
-    const existing = await this.collectionItemModel.findOne({
-      collectionId: targetCollectionId,
-      quoteId,
+  async removeItem(owner: string, id: string, quoteId: string) {
+    if (!isObjectIdOrHexString(quoteId)) throw new BadRequestException('Invalid quote ID');
+    const { _id: collectionId } = await this.resolveCollection(owner, id);
+    await this.items.db.transaction(async session => {
+      const result = await this.items.deleteOne({ collectionId, quoteId }, { session });
+      if (!result.deletedCount) throw new NotFoundException('Saved quote not found');
+      await this.quotes.updateOne(
+        { _id: quoteId, saves: { $gt: 0 } },
+        { $inc: { saves: -1 } },
+        { session }
+      );
     });
-
-    if (existing) {
-      await this.collectionItemModel.deleteOne({ _id: existing._id });
-      await this.quoteModel.findByIdAndUpdate(quoteId, { $inc: { saves: -1 } });
-
-      // Invalidate cache
-      this.cacheInvalidation.emitCollectionUpdated(targetCollectionId, userId);
-
-      return { saved: false };
-    }
-
-    await this.collectionItemModel.create({
-      collectionId: targetCollectionId,
-      quoteId,
-    });
-    await this.quoteModel.findByIdAndUpdate(quoteId, { $inc: { saves: 1 } });
-
-    // Invalidate cache
-    this.cacheInvalidation.emitCollectionUpdated(targetCollectionId, userId);
-
-    return { saved: true };
+    this.cacheInvalidation.emitCollectionUpdated(String(collectionId), owner);
+    this.cacheInvalidation.emitQuoteUpdated(quoteId);
+    return { collectionId, quoteId };
   }
 }

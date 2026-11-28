@@ -60,7 +60,7 @@ function processPaginatedResults(results, limit, cursorFields = ['createdAt']) {
     return {
         data,
         pagination: {
-            nextCursor: hasMore && data.length > 0
+            cursor: hasMore && data.length > 0
                 ? encodeCursor(cursorFields.reduce((acc, field) => {
                     const item = data[data.length - 1];
                     acc[field] = item[field];

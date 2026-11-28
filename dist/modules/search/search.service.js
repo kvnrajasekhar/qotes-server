@@ -36,10 +36,10 @@ let SearchService = class SearchService {
         if (!query || !query.trim()) {
             return {
                 users: [],
-                pagination: { nextCursor: null, hasMore: false },
+                pagination: { cursor: null, hasMore: false },
             };
         }
-        return await this.searchCache.getUserSearchResults(query, async () => {
+        const search = async () => {
             const escaped = query.replace(/[*+?^${}()|[\]\\]/g, '\\$&');
             const exactRegex = new RegExp(`^${escaped}$`, 'i');
             const prefixRegex = new RegExp(`^${escaped}`, 'i');
@@ -113,13 +113,14 @@ let SearchService = class SearchService {
                 users: data,
                 pagination,
             };
-        });
+        };
+        return cursor ? search() : this.searchCache.getUserSearchResults(query + ':' + limit, search);
     }
     async searchGlobal({ query, type = 'all', limit = 20, cursor = {}, }) {
         if (!query || !query.trim()) {
             return {
                 results: { users: [], quotes: [], hashtags: [] },
-                pagination: { nextCursor: null, hasMore: false },
+                pagination: { cursor: null, hasMore: false },
             };
         }
         const escaped = query.replace(/[*+?^${}()|[\]\\]/g, '\\$&');
@@ -130,7 +131,7 @@ let SearchService = class SearchService {
             quotes: [],
             hashtags: [],
         };
-        const nextCursor = {};
+        const cursors = {};
         if (type === 'all' || type === 'users') {
             const userResult = await this.searchUsers({
                 query,
@@ -138,10 +139,10 @@ let SearchService = class SearchService {
                 limit,
             });
             results.users = userResult.users;
-            nextCursor.users = userResult.pagination.nextCursor;
+            cursors.users = userResult.pagination.cursor;
         }
         if (type === 'all' || type === 'quotes') {
-            results.quotes = await this.searchCache.getQuoteSearchResults(query, async () => {
+            const searchQuotes = async () => {
                 const quoteQuery = {
                     isHiddenBySystem: false,
                     $or: [{ text: containsRegex }, { hashtags: prefixRegex }],
@@ -151,14 +152,19 @@ let SearchService = class SearchService {
                 }
                 const quotes = await this.quoteModel
                     .find(quoteQuery)
+                    .select('-imageUrl')
                     .sort({ createdAt: -1 })
                     .limit(limit + 1)
                     .populate('creator', 'username avatarUrl')
                     .lean();
                 const { data: quoteData, pagination: quotePagination } = (0, cursor_util_1.processPaginatedResults)(quotes, limit, ['createdAt']);
-                nextCursor.quotes = quotePagination.nextCursor;
-                return quoteData;
-            });
+                return { quotes: quoteData, pagination: quotePagination };
+            };
+            const quotePage = cursor?.quotes
+                ? await searchQuotes()
+                : await this.searchCache.getQuoteSearchResults(query + ':' + limit, searchQuotes);
+            cursors.quotes = quotePage.pagination.cursor;
+            results.quotes = quotePage.quotes;
         }
         if (type === 'all' || type === 'hashtags') {
             results.hashtags = await this.searchCache.getHashtagSearchResults(query, async () => {
@@ -179,8 +185,8 @@ let SearchService = class SearchService {
         return {
             results,
             pagination: {
-                nextCursor,
-                hasMore: Object.values(nextCursor).some(Boolean),
+                cursor: cursors,
+                hasMore: Object.values(cursors).some(Boolean),
             },
         };
     }
@@ -188,8 +194,8 @@ let SearchService = class SearchService {
 exports.SearchService = SearchService;
 exports.SearchService = SearchService = __decorate([
     (0, common_1.Injectable)(),
-    __param(0, (0, mongoose_1.InjectModel)(user_model_1.default.name)),
-    __param(1, (0, mongoose_1.InjectModel)(quote_model_1.default.name)),
+    __param(0, (0, mongoose_1.InjectModel)(user_model_1.default.modelName)),
+    __param(1, (0, mongoose_1.InjectModel)(quote_model_1.default.modelName)),
     __metadata("design:paramtypes", [mongoose_2.Model,
         mongoose_2.Model,
         search_cache_1.SearchCacheService,

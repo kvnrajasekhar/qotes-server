@@ -1,3 +1,4 @@
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import {
   BadRequestException,
   Body,
@@ -5,6 +6,7 @@ import {
   Get,
   Param,
   Post,
+  HttpCode,
   Query,
   Request,
   UnauthorizedException,
@@ -24,6 +26,7 @@ export class ReactionsController {
   constructor(private reactionsService: ReactionsService) {}
 
   @Post(':quoteId/toggle')
+  @HttpCode(200)
   @UseGuards(AuthGuard)
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async toggleReaction(
@@ -50,8 +53,10 @@ export class ReactionsController {
   }
 
   @Get(':quoteId/users')
+  @UseGuards(OptionalJwtAuthGuard)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async getReactionUsers(
+    @Request() req: AuthenticatedRequest,
     @Param('quoteId') quoteId: string,
     @Query('type') type?: string,
     @Query('cursor') cursor?: string,
@@ -59,6 +64,7 @@ export class ReactionsController {
   ) {
     const data = await this.reactionsService.getReactionUsers({
       quoteId,
+      viewerId: req.user?.userId,
       type,
       cursor,
       limit: this.parseLimit(limit),
@@ -73,9 +79,13 @@ export class ReactionsController {
   }
 
   @Get(':quoteId')
+  @UseGuards(OptionalJwtAuthGuard)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
-  async getReactionBreakdown(@Param('quoteId') quoteId: string) {
-    const data = await this.reactionsService.getReactionBreakdown(quoteId);
+  async getReactionBreakdown(
+    @Param('quoteId') quoteId: string,
+    @Request() req: AuthenticatedRequest
+  ) {
+    const data = await this.reactionsService.getReactionBreakdown(quoteId, req.user?.userId);
     return {
       success: true,
       statusCode: 200,

@@ -15,11 +15,11 @@ const cloudinaryService: CloudinaryService = {
    * @param {string} folderName - The Cloudinary folder (e.g., 'quotes-app/avatars').
    * @returns {string | null} - The Public ID, or null if the URL doesn't match the expected structure.
    */
-  getPublicIdFromUrl: (imageUrl: string, folderName = 'quotes-app/avatars'): string | null => {
+  getPublicIdFromUrl: (imageUrl: string, folderName = 'qotes-app/avatars'): string | null => {
     const folderEscaped = folderName.replace(/[/.]/g, '\\$&');
     const regex = new RegExp(`${folderEscaped}/([^/]+)\\.`, 'i');
     const match = imageUrl.match(regex);
-    return match ? match[1] : null;
+    return match ? folderName + '/' + match[1] : null;
   },
 
   /**
@@ -50,7 +50,7 @@ const cloudinaryService: CloudinaryService = {
   deleteImage: async (publicId: string): Promise<void> => {
     try {
       const result = await cloudinary.uploader.destroy(publicId);
-      if (result.result !== 'ok') {
+      if (result.result !== 'ok' && result.result !== 'not found') {
         console.warn(`Cloudinary deletion failed for ID ${publicId}: ${result.result}`);
       }
     } catch (error) {

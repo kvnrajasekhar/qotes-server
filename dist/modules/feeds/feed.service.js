@@ -53,7 +53,7 @@ const quoteService = {
             if (isBlocked) {
                 return {
                     quotes: [],
-                    pagination: { nextCursor: null, hasMore: false },
+                    pagination: { cursor: null, hasMore: false },
                     isBlocked: true,
                 };
             }
@@ -75,7 +75,7 @@ const quoteService = {
         const follows = (await follow_model_1.default.find({ follower: userId }).select('following').lean());
         let followedUserIds = follows.map(f => String(f.following));
         if (!followedUserIds.length) {
-            return { quotes: [], pagination: { nextCursor: null, hasMore: false } };
+            return { quotes: [], pagination: { cursor: null, hasMore: false } };
         }
         const blocks = await block_model_1.default.find({
             $or: [{ blocker: userId }, { blocked: userId }],

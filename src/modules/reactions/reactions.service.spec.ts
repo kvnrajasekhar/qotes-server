@@ -1,8 +1,11 @@
+import { SafetyService } from '../safety/safety.service';
 import { describe, expect, it, jest } from "@jest/globals";
 import { Model, Types } from "mongoose";
 import { IReaction } from "../../models/reaction.model";
 import { IQuote } from "../../models/quote.model";
 import { ReactionsService } from "./reactions.service";
+
+jest.mock('../../infrastructure/cache/cache-invalidation.service', () => ({ CacheInvalidationService: class {} }));
 
 const userId = new Types.ObjectId().toString();
 const quoteId = new Types.ObjectId().toString();
@@ -24,21 +27,24 @@ function createService(existingReaction?: Partial<IReaction>) {
     countDocuments: jest.fn().mockImplementation(() => Promise.resolve(0)),
   };
   const quoteModel = {
-    exists: jest
-      .fn()
-      .mockReturnValueOnce({
-        session: jest.fn().mockImplementation(() => Promise.resolve({ _id: quoteId })),
-      })
-      .mockImplementation(() => Promise.resolve({ _id: quoteId })),
+    findOne: jest.fn().mockReturnValue({
+      select: () => ({ session: () => ({ lean: async () => ({ _id: quoteId, creator: userId }) }) }),
+    }),
+    exists: jest.fn().mockImplementation(() => Promise.resolve({ _id: quoteId })),
     updateOne: jest.fn().mockImplementation(() => Promise.resolve({ matchedCount: 1 })),
   };
 
+  const safety = {
+    assertCanInteract: jest.fn<(user: string, target: string) => Promise<void>>(),
+    lockActiveUser: jest.fn(),
+  };
   const service = new ReactionsService(
     reactionModel as unknown as Model<IReaction>,
     quoteModel as unknown as Model<IQuote>,
+    safety as unknown as SafetyService,
   );
 
-  return { service, reactionModel, quoteModel, session };
+  return { service, reactionModel, quoteModel, session, safety };
 }
 
 describe("ReactionsService", () => {
@@ -111,6 +117,14 @@ describe("ReactionsService", () => {
       },
       expect.objectContaining({ session: expect.any(Object) }),
     );
+  });
+
+  it("does not create a reaction when the quote creator is blocked", async () => {
+    const { service, safety, reactionModel } = createService();
+    safety.assertCanInteract.mockRejectedValue(new Error("Interaction blocked"));
+
+    await expect(service.toggleReaction(userId, quoteId, "clap")).rejects.toThrow("Interaction blocked");
+    expect(reactionModel.create).not.toHaveBeenCalled();
   });
 
   it("rejects unsupported reaction types without starting a transaction", async () => {

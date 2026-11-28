@@ -40,8 +40,11 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReactionsModule = void 0;
+const safety_module_1 = require("../safety/safety.module");
 const common_1 = require("@nestjs/common");
 const mongoose_1 = require("@nestjs/mongoose");
+const throttler_1 = require("@nestjs/throttler");
+const auth_module_1 = require("../auth/auth.module");
 const reactions_controller_1 = require("./reactions.controller");
 const reactions_service_1 = require("./reactions.service");
 const reaction_model_1 = __importStar(require("../../models/reaction.model"));
@@ -52,9 +55,12 @@ exports.ReactionsModule = ReactionsModule;
 exports.ReactionsModule = ReactionsModule = __decorate([
     (0, common_1.Module)({
         imports: [
+            safety_module_1.SafetyModule,
+            auth_module_1.AuthModule,
+            throttler_1.ThrottlerModule,
             mongoose_1.MongooseModule.forFeature([
-                { name: reaction_model_1.default.name, schema: reaction_model_1.ReactionSchema },
-                { name: quote_model_1.default.name, schema: quote_model_1.QuoteSchema },
+                { name: reaction_model_1.default.modelName, schema: reaction_model_1.ReactionSchema },
+                { name: quote_model_1.default.modelName, schema: quote_model_1.QuoteSchema },
             ]),
         ],
         controllers: [reactions_controller_1.ReactionsController],

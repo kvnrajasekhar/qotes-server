@@ -1,3 +1,5 @@
+import { QuoteViewerModule } from './quote-viewer.module';
+import { SafetyModule } from '../safety/safety.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
@@ -11,6 +13,8 @@ import { CacheModule } from '../../infrastructure/cache/cache.module';
 
 @Module({
   imports: [
+    SafetyModule,
+    QuoteViewerModule,
     AuthModule,
     MongooseModule.forFeature([
       { name: 'Quote', schema: QuoteSchema },

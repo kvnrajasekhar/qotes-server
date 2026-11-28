@@ -1,5 +1,7 @@
 import {
   Controller,
+  BadRequestException,
+  NotFoundException,
   UseInterceptors,
   Get,
   Post,
@@ -29,11 +31,10 @@ export class QuotesController {
       author,
       category,
       hashtags,
-      taggedUsers,
+      taggedUsers = [],
       isRequote = false,
       parentQuoteId = null,
-      isHiddenBySystem = false,
-    } = body as {
+    } = (body ?? {}) as {
       text?: string;
       author?: string;
       category?: string;
@@ -41,16 +42,19 @@ export class QuotesController {
       taggedUsers?: string[];
       isRequote?: boolean;
       parentQuoteId?: string | null;
-      isHiddenBySystem?: boolean;
     };
 
-    if (!isRequote && !text) {
-      throw new Error('Quote text is required');
+    if (!isRequote && (typeof text !== 'string' || !text.trim())) {
+      throw new BadRequestException('Quote text is required');
     }
 
+    if (typeof isRequote !== 'boolean')
+      throw new BadRequestException('isRequote must be a boolean');
     if (isRequote && !parentQuoteId) {
-      throw new Error('Parent quote ID is required for requote');
+      throw new BadRequestException('Parent quote ID is required for requote');
     }
+
+    if (!Array.isArray(taggedUsers)) throw new BadRequestException('taggedUsers must be an array');
 
     const newQuote = await this.quotesService.createQuote({
       text: text || '',
@@ -61,74 +65,13 @@ export class QuotesController {
       creator: req.user.userId,
       isRequote,
       parentQuoteId,
-      isHiddenBySystem,
     });
-
-    if (!newQuote) {
-      throw new Error('Failed to create quote');
-    }
 
     return {
       success: true,
       statusCode: 201,
       message: isRequote ? 'Requote created successfully' : 'Quote created successfully',
       data: newQuote,
-    };
-  }
-
-  @Get(':id')
-  async getQuoteById(@Param('id') quoteId: string) {
-    const quote = await this.quotesService.getQuoteById(quoteId);
-    if (!quote) {
-      throw new Error('Quote not found');
-    }
-    return {
-      success: true,
-      statusCode: 200,
-      message: 'Quote retrieved successfully',
-      data: quote,
-    };
-  }
-
-  @Get()
-  async getAllQuotes() {
-    const quotes = await this.quotesService.getAllQuotes();
-    return {
-      success: true,
-      statusCode: 200,
-      message: 'Quotes retrieved successfully',
-      data: quotes,
-    };
-  }
-
-  @Patch(':id')
-  async updateQuote(
-    @Param('id') quoteId: string,
-    @Body() updateData: Partial<Record<string, unknown>>
-  ) {
-    const updatedQuote = await this.quotesService.updateQuote(quoteId, updateData);
-    if (!updatedQuote) {
-      throw new Error('Quote not found or update failed');
-    }
-    return {
-      success: true,
-      statusCode: 200,
-      message: 'Quote updated successfully',
-      data: updatedQuote,
-    };
-  }
-
-  @Delete(':id')
-  async deleteQuote(@Param('id') quoteId: string) {
-    const deletedQuote = await this.quotesService.deleteQuote(quoteId);
-    if (!deletedQuote) {
-      throw new Error('Quote not found or deletion failed');
-    }
-    return {
-      success: true,
-      statusCode: 200,
-      message: 'Quote deleted successfully',
-      data: deletedQuote,
     };
   }
 
@@ -152,6 +95,63 @@ export class QuotesController {
       statusCode: 200,
       message: 'User quotes retrieved successfully',
       data: userQuotes,
+    };
+  }
+
+  @Get(':id')
+  async getQuoteById(@Param('id') quoteId: string, @Request() req: AuthenticatedRequest) {
+    const quote = await this.quotesService.getQuoteById(quoteId, req.user.userId);
+    if (!quote) {
+      throw new NotFoundException('Quote not found');
+    }
+    return {
+      success: true,
+      statusCode: 200,
+      message: 'Quote retrieved successfully',
+      data: quote,
+    };
+  }
+
+  @Get()
+  async getAllQuotes(@Request() req: AuthenticatedRequest) {
+    const quotes = await this.quotesService.getAllQuotes(req.user.userId);
+    return {
+      success: true,
+      statusCode: 200,
+      message: 'Quotes retrieved successfully',
+      data: quotes,
+    };
+  }
+
+  @Patch(':id')
+  async updateQuote(
+    @Request() req: AuthenticatedRequest,
+    @Param('id') quoteId: string,
+    @Body() updateData: Partial<Record<string, unknown>>
+  ) {
+    const updatedQuote = await this.quotesService.updateQuote(quoteId, req.user.userId, updateData);
+    if (!updatedQuote) {
+      throw new NotFoundException('Quote not found or update failed');
+    }
+    return {
+      success: true,
+      statusCode: 200,
+      message: 'Quote updated successfully',
+      data: updatedQuote,
+    };
+  }
+
+  @Delete(':id')
+  async deleteQuote(@Param('id') quoteId: string, @Request() req: AuthenticatedRequest) {
+    const deletedQuote = await this.quotesService.deleteQuote(quoteId, req.user.userId);
+    if (!deletedQuote) {
+      throw new NotFoundException('Quote not found or deletion failed');
+    }
+    return {
+      success: true,
+      statusCode: 200,
+      message: 'Quote deleted successfully',
+      data: deletedQuote,
     };
   }
 }

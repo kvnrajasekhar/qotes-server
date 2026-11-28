@@ -23,9 +23,9 @@ let FeedsController = class FeedsController {
     }
     async getGlobalFeed(req, cursor, limit) {
         const result = await this.feedsService.getGlobalFeed({
-            userId: req.user._id,
+            userId: req.user.userId,
             cursor: cursor || null,
-            limit: parseInt(limit) || 10,
+            limit: this.parseLimit(limit),
         });
         return {
             success: true,
@@ -36,9 +36,9 @@ let FeedsController = class FeedsController {
     }
     async getFollowingFeed(req, cursor, limit) {
         const result = await this.feedsService.getFollowingFeed({
-            userId: req.user._id,
+            userId: req.user.userId,
             cursor,
-            limit: parseInt(limit, 10) || 10,
+            limit: this.parseLimit(limit),
         });
         return {
             success: true,
@@ -49,9 +49,9 @@ let FeedsController = class FeedsController {
     }
     async getDiscoverFeed(req, cursor, limit) {
         const result = await this.feedsService.getDiscoverFeed({
-            userId: req.user._id,
+            userId: req.user.userId,
             cursor,
-            limit: parseInt(limit, 10) || 10,
+            limit: this.parseLimit(limit),
         });
         return {
             success: true,
@@ -63,9 +63,9 @@ let FeedsController = class FeedsController {
     async getUserQuotes(req, targetuserId, cursor, limit) {
         const result = await this.feedsService.getUserQuotes({
             targetUserId: targetuserId,
-            viewerId: req.user._id,
+            viewerId: req.user.userId,
             cursor: cursor || null,
-            limit: parseInt(limit) || 10,
+            limit: this.parseLimit(limit),
         });
         return {
             success: true,
@@ -73,6 +73,13 @@ let FeedsController = class FeedsController {
             message: 'User quotes retrieved successfully',
             data: result,
         };
+    }
+    parseLimit(value) {
+        const limit = value === undefined ? 10 : Number(value);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+            throw new common_1.BadRequestException('Limit must be an integer between 1 and 100');
+        }
+        return limit;
     }
 };
 exports.FeedsController = FeedsController;

@@ -51,7 +51,7 @@ exports.CommentsModule = CommentsModule;
 exports.CommentsModule = CommentsModule = __decorate([
     (0, common_1.Module)({
         imports: [
-            mongoose_1.MongooseModule.forFeature([{ name: comment_model_1.default.name, schema: comment_model_1.CommentSchema }]),
+            mongoose_1.MongooseModule.forFeature([{ name: comment_model_1.default.modelName, schema: comment_model_1.CommentSchema }]),
         ],
         controllers: [comments_controller_1.CommentsController],
         providers: [comments_service_1.CommentsService],

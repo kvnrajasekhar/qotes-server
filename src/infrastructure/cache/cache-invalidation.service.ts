@@ -140,6 +140,7 @@ export class CacheInvalidationService {
       await this.userCache.invalidateUserCache(userId);
       await this.quoteCache.invalidateUserQuotesCache(userId);
       await this.quoteCache.invalidateFollowingFeed(userId);
+      await this.searchCache.invalidateAllSearchCache();
       await this.collectionsCache.invalidateUserCollectionsCache(userId);
       await this.notificationsCache.invalidateUserNotificationsCache(userId);
       this.logger.debug(`Invalidated all cache for deleted user: ${userId}`);

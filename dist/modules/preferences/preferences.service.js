@@ -37,7 +37,7 @@ let PreferencesService = class PreferencesService {
 exports.PreferencesService = PreferencesService;
 exports.PreferencesService = PreferencesService = __decorate([
     (0, common_1.Injectable)(),
-    __param(0, (0, mongoose_1.InjectModel)(userContentPreference_model_1.default.name)),
+    __param(0, (0, mongoose_1.InjectModel)(userContentPreference_model_1.default.modelName)),
     __metadata("design:paramtypes", [mongoose_2.Model])
 ], PreferencesService);
 //# sourceMappingURL=preferences.service.js.map

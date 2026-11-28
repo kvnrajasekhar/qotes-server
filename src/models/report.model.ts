@@ -7,6 +7,7 @@ interface IReport extends Document {
   targetId: mongoose.Types.ObjectId;
   targetType: TargetType;
   reason?: string;
+  details?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -17,6 +18,7 @@ const reportSchema = new Schema<IReport>(
     targetId: { type: Schema.Types.ObjectId, required: true },
     targetType: { type: String, enum: ["QUOTE", "USER", "COMMENT"] },
     reason: { type: String },
+    details: { type: String },
   },
   { timestamps: true },
 );

@@ -1,3 +1,4 @@
+import User from '../../models/user.model';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
@@ -33,7 +34,7 @@ const initializeSocket = (server: HttpServer): Server => {
     transports: ['websocket', 'polling'],
   });
 
-  io.use((socket: NotificationSocket, next) => {
+  io.use(async (socket: NotificationSocket, next) => {
     const token = socket.handshake.auth.token;
 
     if (!token || typeof token !== 'string') {
@@ -45,7 +46,9 @@ const initializeSocket = (server: HttpServer): Server => {
       if (typeof decoded !== 'object' || decoded === null || !('userId' in decoded)) {
         throw new Error('Invalid token payload');
       }
-      socket.userId = String(decoded.userId);
+      const user = await User.findById(decoded.userId).select('isBanned').lean();
+      if (!user || user.isBanned) throw new Error('Invalid account');
+      socket.userId = String(user._id);
       socket.username = typeof decoded.username === 'string' ? decoded.username : undefined;
       next();
     } catch {
@@ -54,6 +57,7 @@ const initializeSocket = (server: HttpServer): Server => {
   });
 
   io.on('connection', (socket: Socket & { userId?: string; username?: string }) => {
+    void socket.join('user:' + socket.userId);
     console.log(`User connected: ${socket.userId}, Socket ID: ${socket.id}`);
 
     notificationService.registerUserSocket(socket.userId, socket.id);

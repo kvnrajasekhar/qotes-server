@@ -368,9 +368,6 @@ router.get("/health", (req, res) => {
         uptime: process.uptime(),
         environment: process.env.NODE_ENV || "development",
         features: {
-            imageGeneration: process.env.IMAGE_GENERATION_ENABLED === "true"
-                ? "enabled"
-                : "disabled",
             notifications: process.env.NOTIFICATIONS_ENABLED === "true" ? "enabled" : "disabled",
         },
         memory: {

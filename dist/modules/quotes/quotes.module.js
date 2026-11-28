@@ -7,6 +7,8 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.QuotesModule = void 0;
+const quote_viewer_module_1 = require("./quote-viewer.module");
+const safety_module_1 = require("../safety/safety.module");
 const common_1 = require("@nestjs/common");
 const mongoose_1 = require("@nestjs/mongoose");
 const auth_module_1 = require("../auth/auth.module");
@@ -22,6 +24,8 @@ exports.QuotesModule = QuotesModule;
 exports.QuotesModule = QuotesModule = __decorate([
     (0, common_1.Module)({
         imports: [
+            safety_module_1.SafetyModule,
+            quote_viewer_module_1.QuoteViewerModule,
             auth_module_1.AuthModule,
             mongoose_1.MongooseModule.forFeature([
                 { name: 'Quote', schema: quote_model_1.QuoteSchema },

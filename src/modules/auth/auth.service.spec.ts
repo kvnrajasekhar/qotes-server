@@ -16,6 +16,7 @@ describe('AuthService (refresh token rotation)', () => {
     deleteMany: jest.Mock;
     deleteOne: jest.Mock;
     findOne: jest.Mock;
+    updateOne: jest.Mock;
   };
   let jwtService: { sign: jest.Mock };
   let configService: { get: jest.Mock };
@@ -34,6 +35,7 @@ describe('AuthService (refresh token rotation)', () => {
     TokenCtor.deleteMany = jest.fn().mockResolvedValue({ deletedCount: 1 });
     TokenCtor.deleteOne = jest.fn().mockResolvedValue({ deletedCount: 1 });
     TokenCtor.findOne = jest.fn();
+    TokenCtor.updateOne = jest.fn().mockResolvedValue({ matchedCount: 1 });
     tokenModel = TokenCtor;
 
     jwtService = {
@@ -76,11 +78,10 @@ describe('AuthService (refresh token rotation)', () => {
     expect(result.accessToken).toBe('new-access-token');
     expect(result.refreshToken).toBeDefined();
     expect(result.refreshToken).not.toBe(oldRefreshToken);
-    expect(tokenModel.deleteMany).toHaveBeenCalledWith({ userId: 'user-1' });
-    expect(tokenModel).toHaveBeenCalledWith({
-      userId: 'user-1',
-      refreshToken: result.refreshToken,
-    });
+    expect(tokenModel.updateOne).toHaveBeenCalledWith(
+      { userId: 'user-1', refreshToken: oldRefreshToken },
+      { $set: { refreshToken: result.refreshToken, createdAt: expect.any(Date) } }
+    );
   });
 
   it('throws UnauthorizedException for invalid or expired refreshToken', async () => {
@@ -96,6 +97,18 @@ describe('AuthService (refresh token rotation)', () => {
     tokenModel.findOne.mockResolvedValue(null);
 
     await expect(authService.refreshAccessToken(token)).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('cannot rotate a refresh token revoked after the initial lookup', async () => {
+    const token = jwt.sign({ userId: 'user-1' }, REFRESH_SECRET);
+    tokenModel.findOne.mockResolvedValue({ userId: 'user-1', refreshToken: token });
+    userModel.findById.mockReturnValue({
+      select: jest.fn().mockResolvedValue({ _id: 'user-1', username: 'alice' }),
+    });
+    tokenModel.updateOne.mockResolvedValue({ matchedCount: 0 });
+
+    await expect(authService.refreshAccessToken(token)).rejects.toThrow(UnauthorizedException);
+    expect(tokenModel).not.toHaveBeenCalled();
   });
 
   it('throws UnauthorizedException when user is banned', async () => {
