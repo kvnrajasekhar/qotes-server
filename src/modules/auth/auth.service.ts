@@ -57,7 +57,7 @@ export class AuthService {
 
     const userId = user._id.toString();
     await this.saveRefreshToken(userId, refreshToken);
-    if (!await this.userModel.exists({ _id: userId, isBanned: { $ne: true } })) {
+    if (!(await this.userModel.exists({ _id: userId, isBanned: { $ne: true } }))) {
       await this.deleteRefreshToken(refreshToken);
       return null;
     }

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
@@ -29,7 +29,9 @@ interface GetNotificationsOptions {
 
 @Injectable()
 export class NotificationsService {
-  constructor(@InjectModel(Notification.modelName) private notificationModel: Model<INotification>) {}
+  constructor(
+    @InjectModel(Notification.modelName) private notificationModel: Model<INotification>
+  ) {}
 
   async createNotification({
     recipient,
@@ -73,6 +75,7 @@ export class NotificationsService {
 
       if (socketIds && socketIds.size > 0) {
         socketIds.forEach(socketId => {
+          io.to(socketId).emit('notification.created', notification);
           io.to(socketId).emit('notification:new', notification);
         });
         return true;
@@ -169,7 +172,7 @@ export class NotificationsService {
       });
 
       if (!notification) {
-        throw new Error('Notification not found');
+        throw new NotFoundException('Notification not found');
       }
 
       if (notification.isRead) {
@@ -253,7 +256,7 @@ export class NotificationsService {
       });
 
       if (!notification) {
-        throw new Error('Notification not found');
+        throw new NotFoundException('Notification not found');
       }
 
       notification.isDeleted = true;

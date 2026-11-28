@@ -1,10 +1,16 @@
 import { SafetyService } from '../safety/safety.service';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, Model, Types } from 'mongoose';
 
 import Reaction, { IReaction, REACTION_TYPES, ReactionType } from '../../models/reaction.model';
 import Quote, { IQuote } from '../../models/quote.model';
+import ReactionToggle, { IReactionToggle } from '../../models/reactionToggle.model';
 import { decodeCursor, processPaginatedResults } from '../../shared/utils/cursor.util';
 
 type ReactionAction = 'added' | 'removed' | 'updated';
@@ -26,10 +32,11 @@ export class ReactionsService {
   constructor(
     @InjectModel(Reaction.modelName) private reactionModel: Model<IReaction>,
     @InjectModel(Quote.modelName) private quoteModel: Model<IQuote>,
+    @InjectModel(ReactionToggle.modelName) private toggleModel: Model<IReactionToggle>,
     private readonly safety: SafetyService
   ) {}
 
-  async toggleReaction(userId: string, quoteId: string, type: string) {
+  async toggleReaction(userId: string, quoteId: string, type: string, idempotencyKey: string) {
     if (!Types.ObjectId.isValid(userId)) {
       throw new BadRequestException('Invalid user ID');
     }
@@ -42,11 +49,28 @@ export class ReactionsService {
     const session = await this.reactionModel.startSession();
     let action: ReactionAction | undefined;
     let oldType: IReaction['type'] | undefined;
+    let replay: Record<string, unknown> | undefined;
+    let committedResponse: Record<string, unknown> | undefined;
 
     try {
       await session.withTransaction(async () => {
         action = undefined;
         oldType = undefined;
+
+        const prior = await this.toggleModel
+          .findOne({ user: userObjectId, quote: quoteObjectId, key: idempotencyKey })
+          .session(session)
+          .lean();
+        if (prior) {
+          if (prior.type !== type)
+            throw new ConflictException('Idempotency-Key was reused with a different reaction');
+          replay = prior.response;
+          return;
+        }
+        await this.toggleModel.create(
+          [{ user: userObjectId, quote: quoteObjectId, key: idempotencyKey, type, response: {} }],
+          { session }
+        );
 
         await this.safety.lockActiveUser(userId, session);
         const quote = await this.quoteModel
@@ -108,23 +132,58 @@ export class ReactionsService {
           throw new NotFoundException('Quote not found');
         }
         action = nextAction;
+        const counts = await this.reactionModel
+          .aggregate<{
+            _id: ReactionType;
+            count: number;
+          }>([
+            { $match: { quote: quoteObjectId, type: { $in: REACTION_TYPES } } },
+            { $group: { _id: '$type', count: { $sum: 1 } } },
+          ])
+          .session(session);
+        const breakdown: Record<ReactionType, number> = {
+          insightful: 0,
+          empowering: 0,
+          resonant: 0,
+          artistic: 0,
+          clap: 0,
+        };
+        for (const count of counts) breakdown[count._id] = count.count;
+        committedResponse = {
+          quoteId,
+          userReaction: nextAction === 'removed' ? null : type,
+          action: nextAction,
+          breakdown,
+          total: Object.values(breakdown).reduce((sum, count) => sum + count, 0),
+        };
+        await this.toggleModel.updateOne(
+          { user: userObjectId, quote: quoteObjectId, key: idempotencyKey },
+          { $set: { response: committedResponse } },
+          { session }
+        );
       });
+    } catch (error) {
+      if ((error as { code?: number })?.code === 11000) {
+        const prior = await this.toggleModel
+          .findOne({ user: userObjectId, quote: quoteObjectId, key: idempotencyKey })
+          .lean();
+        if (prior?.type === type && Object.keys(prior.response ?? {}).length) return prior.response;
+        if (prior)
+          throw new ConflictException('Idempotency-Key was reused with a different reaction');
+      }
+      throw error;
     } finally {
       await session.endSession();
     }
+
+    if (replay) return replay;
+    if (committedResponse) return committedResponse;
 
     if (!action) {
       throw new Error('Reaction transaction completed without an outcome');
     }
 
-    const { breakdown, total } = await this.getReactionBreakdown(quoteId);
-    return {
-      quoteId,
-      userReaction: action === 'removed' ? null : type,
-      action,
-      breakdown,
-      total,
-    };
+    throw new Error('Reaction transaction completed without a stored response');
   }
 
   async getReactionBreakdown(quoteId: string, viewerId?: string) {

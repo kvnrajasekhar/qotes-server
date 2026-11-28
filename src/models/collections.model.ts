@@ -1,4 +1,4 @@
-import mongoose, { Schema, Document } from "mongoose";
+import mongoose, { Schema, Document } from 'mongoose';
 
 interface ICollection extends Document {
   owner: mongoose.Types.ObjectId;
@@ -11,9 +11,9 @@ interface ICollection extends Document {
 
 const CollectionSchema = new Schema<ICollection>({
   _id: { type: Schema.Types.ObjectId, auto: true },
-  owner: { type: Schema.Types.ObjectId, ref: "User", required: true },
+  owner: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   name: { type: String, required: true },
-  description: { type: String, default: "" },
+  description: { type: String, default: '' },
   isPrivate: { type: Boolean, default: false },
   isDefault: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now },
@@ -21,12 +21,15 @@ const CollectionSchema = new Schema<ICollection>({
 
 CollectionSchema.index({ owner: 1, createdAt: -1 });
 CollectionSchema.index({ owner: 1, isPrivate: 1, createdAt: -1 });
-CollectionSchema.index({ owner: 1 }, {
-  name: "one_default_collection_per_owner",
-  unique: true,
-  partialFilterExpression: { isDefault: true },
-});
+CollectionSchema.index(
+  { owner: 1 },
+  {
+    name: 'one_default_collection_per_owner',
+    unique: true,
+    partialFilterExpression: { isDefault: true },
+  }
+);
 
-const Collection = mongoose.model<ICollection>("Collection", CollectionSchema);
+const Collection = mongoose.model<ICollection>('Collection', CollectionSchema);
 export default Collection;
 export { CollectionSchema, ICollection };

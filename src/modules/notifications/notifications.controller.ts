@@ -8,7 +8,11 @@ import {
   Query,
   UseGuards,
   Request,
+  Post,
+  HttpCode,
+  BadRequestException,
 } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { NotificationsService } from './notifications.service';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import { AuthGuard } from '../../shared/guards/auth.guard';
@@ -16,11 +20,12 @@ import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-requ
 
 @Controller('notification')
 @UseInterceptors(ResponseInterceptor)
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, ThrottlerGuard)
 export class NotificationsController {
   constructor(private notificationsService: NotificationsService) {}
 
   @Get()
+  @Throttle({ default: { limit: 100, ttl: 60000 } })
   async getNotifications(
     @Request() req: AuthenticatedRequest,
     @Query('cursor') cursor?: string,
@@ -28,7 +33,10 @@ export class NotificationsController {
     @Query('unreadOnly') unreadOnly?: string
   ) {
     const userId = req.user?.id;
-    const parsedLimit = Number.parseInt(String(limit), 10) || 20;
+    const parsedLimit = limit === undefined ? 20 : Number(limit);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 50) {
+      throw new BadRequestException('limit must be an integer between 1 and 50');
+    }
     const parsedUnreadOnly =
       typeof unreadOnly === 'string' ? unreadOnly.toLowerCase() === 'true' : Boolean(unreadOnly);
 
@@ -47,6 +55,7 @@ export class NotificationsController {
   }
 
   @Get('unread-count')
+  @Throttle({ default: { limit: 100, ttl: 60000 } })
   async getUnreadCount(@Request() req: AuthenticatedRequest) {
     const userId = req.user?.id;
     const unreadCount = await this.notificationsService.getUnreadCount(userId);
@@ -60,6 +69,7 @@ export class NotificationsController {
   }
 
   @Patch(':id/read')
+  @Throttle({ default: { limit: 100, ttl: 60000 } })
   async markAsRead(@Request() req: AuthenticatedRequest, @Param('id') notificationId: string) {
     const userId = req.user?.id;
     const notification = await this.notificationsService.markAsRead(notificationId, userId);
@@ -72,7 +82,9 @@ export class NotificationsController {
     };
   }
 
-  @Patch('read-all')
+  @Post('read-all')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 100, ttl: 60000 } })
   async markAllAsRead(@Request() req: AuthenticatedRequest) {
     const userId = req.user?.id;
     const result = await this.notificationsService.markAllAsRead(userId);
@@ -85,7 +97,14 @@ export class NotificationsController {
     };
   }
 
+  @Patch('read-all')
+  @HttpCode(200)
+  async markAllAsReadLegacy(@Request() req: AuthenticatedRequest) {
+    return this.markAllAsRead(req);
+  }
+
   @Delete(':id')
+  @Throttle({ default: { limit: 100, ttl: 60000 } })
   async deleteNotification(
     @Request() req: AuthenticatedRequest,
     @Param('id') notificationId: string

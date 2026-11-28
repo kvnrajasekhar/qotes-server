@@ -564,6 +564,9 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 - `403`: Not authorized to delete this quote
 - `404`: Quote not found
 
+Deleting a quote also hides its requotes and all descendants, so they no longer appear in
+feeds or user requote lists.
+
 ### 3.6 Get User Quotes
 
 **Endpoint**: `GET /v1/quote/me`  
@@ -890,6 +893,10 @@ reaction `breakdown` responses. Unsupported type values return `400`.
 
 The endpoint toggles the authenticated user's reaction: selecting the current
 type removes it, while selecting another type switches the existing reaction.
+Send an `Idempotency-Key` header (8–128 characters) for each user intent and
+reuse that key on retries. The first response is atomically stored and replayed
+for the same user, quote, key, and reaction type. Reusing the key with a
+different reaction type returns `409`.
 
 **Success Response (200)**:
 
@@ -918,6 +925,8 @@ type removes it, while selecting another type switches the existing reaction.
 
 - `400`: Invalid reaction type or action
 - `401`: Invalid authentication token
+- `409`: Idempotency key reused with a different reaction type
+- `429`: Too many requests
 - `404`: Quote not found
 
 ### 5.2 Get Reaction Breakdown
@@ -954,7 +963,7 @@ type removes it, while selecting another type switches the existing reaction.
 ### 5.3 Get Reaction Users
 
 **Endpoint**: `GET /v1/reaction/:quoteId/users`  
-**Authentication**: Bearer JWT  
+**Authentication**: Optional Bearer JWT (when signed in, blocked users are omitted)
 **Rate Limit**: 30 requests per minute
 
 **Request Parameters**:
@@ -999,6 +1008,9 @@ type removes it, while selecting another type switches the existing reaction.
 
 ---
 
+`GET /v1/reaction/:quoteId` returns only aggregate counts. Use the `/users`
+route for the cursor-paginated, optionally type-filtered reactor list.
+
 ## 6. Bookmarks
 
 All routes require a Bearer JWT. The server creates the private `Bookmarks`
@@ -1006,12 +1018,12 @@ collection on first use. Its `isDefault` field is `true`. Use `default` or
 the owned collection's `_id` wherever `:id` appears. Unknown collections
 and collections owned by another user return `404`.
 
-| Method and path | Success | Response `data` |
-| --- | --- | --- |
-| `GET /v1/collections` | `200` | `{ collections, total }`. Each collection includes `_id`, `name`, `description`, `isPrivate`, `isDefault`, `itemCount`, and `createdAt`. |
-| `GET /v1/collections/:id/items?cursor&limit` | `200` | `{ items: Quote[], pagination: { cursor, hasMore } }` |
-| `POST /v1/collections/:id/items` | `201` | `{ collectionId, quoteId, addedAt }` |
-| `DELETE /v1/collections/:id/items/:quoteId` | `200` | `{ collectionId, quoteId }` |
+| Method and path                              | Success | Response `data`                                                                                                                          |
+| -------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/collections`                        | `200`   | `{ collections, total }`. Each collection includes `_id`, `name`, `description`, `isPrivate`, `isDefault`, `itemCount`, and `createdAt`. |
+| `GET /v1/collections/:id/items?cursor&limit` | `200`   | `{ items: Quote[], pagination: { cursor, hasMore } }`                                                                                    |
+| `POST /v1/collections/:id/items`             | `201`   | `{ collectionId, quoteId, addedAt }`                                                                                                     |
+| `DELETE /v1/collections/:id/items/:quoteId`  | `200`   | `{ collectionId, quoteId }`                                                                                                              |
 
 Send `{ "quoteId": "..." }` to save a quote. Saving the same quote to the
 same collection returns `409`. A missing quote or bookmark returns `404`.
@@ -1146,9 +1158,9 @@ request's `cursor`. The final page returns `cursor: null`.
 }
 ```
 
-### 7.4 Update User Preferences
+### 7.4 User Preferences
 
-**Endpoint**: `POST /v1/user/:id/preferences`  
+**Endpoints**: `GET /v1/user/:id/preferences`, `POST /v1/user/:id/preferences`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 10 requests per minute
 
@@ -1156,15 +1168,23 @@ request's `cursor`. The final page returns `cursor: null`.
 
 - `id`: User ID (must match authenticated user)
 
-**Request Body**:
+Both endpoints are limited to the authenticated user's own ID. The GET response
+always includes all three arrays, defaulting to empty arrays for existing users.
+POST merges by field: each supplied array replaces that array, omitted arrays
+remain unchanged, and an empty array clears that field.
+
+**POST Request Body**:
 
 ```typescript
 {
-  notInterestedCategories?: string[];    // Optional, categories to filter
-  notInterestedHashtags?: string[];      // Optional, hashtags to filter
-  notInterestedAuthors?: string[];      // Optional, authors to filter
+  categories?: string[];
+  hashtags?: string[];
+  authors?: string[];
 }
 ```
+
+At least one array must be supplied; each supplied value must be an array of
+strings. GET and POST return `data: { categories, hashtags, authors }`.
 
 **Success Response (200)**:
 
@@ -1189,7 +1209,25 @@ request's `cursor`. The final page returns `cursor: null`.
 
 ---
 
-### 7.5 Block and Unblock
+### 7.5 Notifications
+
+Notifications are enabled when `NOTIFICATIONS_ENABLED=true`. All endpoints
+require a Bearer JWT and are limited to 100 requests per minute per client.
+
+| Method and path                                | Success | Contract                                             |
+| ---------------------------------------------- | ------- | ---------------------------------------------------- |
+| `GET /v1/notification?cursor&limit&unreadOnly` | `200`   | `{ notifications, pagination: { cursor, hasMore } }` |
+| `GET /v1/notification/unread-count`            | `200`   | `{ unreadCount }`                                    |
+| `PATCH /v1/notification/:id/read`              | `200`   | Marks that user's notification read; repeat-safe     |
+| `POST /v1/notification/read-all`               | `200`   | `{ modifiedCount }`; repeat-safe                     |
+
+Unauthenticated calls return `401`, throttled calls return `429`, and inaccessible
+notifications return `404`. The prior `PATCH /notification/read-all` remains as
+a compatibility alias. Socket.IO authenticates with `handshake.auth.token` and
+emits `notification.created` with the persisted notification object. The
+legacy `notification:new` event is also emitted during migration.
+
+### 7.6 Block and Unblock
 
 `POST /v1/safety/block/:userId` and `DELETE /v1/safety/block/:userId`
 require a Bearer JWT and return `200` with `{ blocked: true }` and
@@ -1198,7 +1236,7 @@ Blocking removes follows in both directions. Blocked users' quotes are
 excluded from signed-in feeds and bookmarks. Following, reacting, saving,
 and requoting across a block return `403`.
 
-### 7.6 Report a User or Quote
+### 7.7 Report a User or Quote
 
 `POST /v1/safety/report` requires a Bearer JWT and returns `201` with
 `{ reportId, status: 'PENDING' }` in `data`.

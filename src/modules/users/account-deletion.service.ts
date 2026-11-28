@@ -148,18 +148,16 @@ export class AccountDeletionService {
         { session }
       );
       await db.model('Block').deleteMany({ $or: [{ blocker: id }, { blocked: id }] }, { session });
-      await db
-        .model('UserContentPreference')
-        .deleteMany(
-          {
-            $or: [
-              { userId: id },
-              { type: 'AUTHOR', targetId: userId },
-              { type: 'QUOTE', targetId: { $in: quoteIds.map(String) } },
-            ],
-          },
-          { session }
-        );
+      await db.model('UserContentPreference').deleteMany(
+        {
+          $or: [
+            { userId: id },
+            { type: 'AUTHOR', targetId: userId },
+            { type: 'QUOTE', targetId: { $in: quoteIds.map(String) } },
+          ],
+        },
+        { session }
+      );
       await db
         .model('Report')
         .deleteMany({ $or: [{ reporterId: id }, { targetId: { $in: contentIds } }] }, { session });

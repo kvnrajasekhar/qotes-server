@@ -1,6 +1,6 @@
-import mongoose, { Schema, Document } from "mongoose";
+import mongoose, { Schema, Document } from 'mongoose';
 
-type TargetType = "QUOTE" | "USER" | "COMMENT";
+type TargetType = 'QUOTE' | 'USER' | 'COMMENT';
 
 interface IReport extends Document {
   reporterId: mongoose.Types.ObjectId;
@@ -14,13 +14,13 @@ interface IReport extends Document {
 
 const reportSchema = new Schema<IReport>(
   {
-    reporterId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    reporterId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     targetId: { type: Schema.Types.ObjectId, required: true },
-    targetType: { type: String, enum: ["QUOTE", "USER", "COMMENT"] },
+    targetType: { type: String, enum: ['QUOTE', 'USER', 'COMMENT'] },
     reason: { type: String },
     details: { type: String },
   },
-  { timestamps: true },
+  { timestamps: true }
 );
 
 reportSchema.index({ reporterId: 1, targetId: 1 }, { unique: true });
@@ -28,6 +28,6 @@ reportSchema.index({ targetId: 1 });
 reportSchema.index({ targetId: 1, targetType: 1, createdAt: -1 });
 reportSchema.index({ reporterId: 1, createdAt: -1 });
 
-const Report = mongoose.model<IReport>("Report", reportSchema);
+const Report = mongoose.model<IReport>('Report', reportSchema);
 export default Report;
 export { reportSchema, IReport, TargetType };

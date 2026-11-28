@@ -40,6 +40,41 @@ export class UsersService {
     return user;
   }
 
+  async getPreferences(userId: string) {
+    const user = await this.userModel.findById(userId).select('preferences').lean();
+    if (!user) throw new NotFoundException('User not found');
+    return user.preferences ?? { categories: [], hashtags: [], authors: [] };
+  }
+
+  async updatePreferences(
+    userId: string,
+    input: Partial<{ categories: string[]; hashtags: string[]; authors: string[] }>
+  ) {
+    const fields = ['categories', 'hashtags', 'authors'] as const;
+    for (const field of fields) {
+      if (
+        input[field] !== undefined &&
+        (!Array.isArray(input[field]) || input[field]!.some(value => typeof value !== 'string'))
+      ) {
+        throw new BadRequestException(`${field} must be an array of strings`);
+      }
+    }
+    if (!fields.some(field => input[field] !== undefined)) {
+      throw new BadRequestException('At least one preference array is required');
+    }
+    const changes = Object.fromEntries(
+      fields
+        .filter(field => input[field] !== undefined)
+        .map(field => [`preferences.${field}`, input[field]])
+    );
+    const user = await this.userModel
+      .findByIdAndUpdate(userId, { $set: changes }, { new: true, runValidators: true })
+      .select('preferences')
+      .lean();
+    if (!user) throw new NotFoundException('User not found');
+    return user.preferences;
+  }
+
   async getUserByUsername(username: string, viewerId?: string) {
     const user = await this.userModel
       .findOne({ username })

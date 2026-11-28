@@ -200,7 +200,34 @@ export class QuotesService {
   }
 
   async deleteQuote(id: string, creator: string) {
-    const quote = await this.quoteModel.findOneAndDelete({ _id: id, creator });
+    if (!isObjectIdOrHexString(id)) throw new BadRequestException('Invalid quote ID');
+    const quote = await this.quoteModel.findById(id);
+    if (!quote) throw new NotFoundException('Quote not found');
+    if (quote.creator?.toString() !== creator)
+      throw new ForbiddenException('Cannot delete another user’s quote');
+
+    await this.quoteModel.db.transaction(async session => {
+      let parentIds = [quote._id];
+      const descendantIds = [];
+      while (parentIds.length) {
+        const children = await this.quoteModel
+          .find({ parentQuoteId: { $in: parentIds } })
+          .select('_id')
+          .session(session)
+          .lean();
+        parentIds = children.map(child => child._id);
+        descendantIds.push(...parentIds);
+      }
+      if (descendantIds.length) {
+        await this.quoteModel.updateMany(
+          { _id: { $in: descendantIds } },
+          { $set: { isHiddenBySystem: true } },
+          { session }
+        );
+      }
+      const result = await this.quoteModel.deleteOne({ _id: quote._id, creator }, { session });
+      if (!result.deletedCount) throw new NotFoundException('Quote not found');
+    });
     if (quote) {
       // Invalidate quote cache
       this.cacheInvalidation.emitQuoteDeleted(id, quote.creator?.toString() || '');

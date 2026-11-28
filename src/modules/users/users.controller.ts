@@ -20,6 +20,7 @@ import {
   UploadedFile,
   NotFoundException,
   UnauthorizedException,
+  ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -75,6 +76,26 @@ export class UsersController {
       message: 'User profile retrieved successfully',
       data: user,
     };
+  }
+
+  @Get(':id/preferences')
+  @UseGuards(JwtAuthGuard)
+  async getPreferences(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    const userId = req.user?.userId || req.user?.id;
+    if (id !== userId) throw new ForbiddenException('Cannot access another user’s preferences');
+    return this.usersService.getPreferences(id);
+  }
+
+  @Post(':id/preferences')
+  @UseGuards(JwtAuthGuard)
+  async updatePreferences(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: Partial<{ categories: string[]; hashtags: string[]; authors: string[] }>
+  ) {
+    const userId = req.user?.userId || req.user?.id;
+    if (id !== userId) throw new ForbiddenException('Cannot modify another user’s preferences');
+    return this.usersService.updatePreferences(id, body ?? {});
   }
 
   @Delete('profile/me')

@@ -9,7 +9,8 @@ import UserContentPreference, {
 @Injectable()
 export class PreferencesService {
   constructor(
-    @InjectModel(UserContentPreference.modelName) private preferenceModel: Model<IUserContentPreference>
+    @InjectModel(UserContentPreference.modelName)
+    private preferenceModel: Model<IUserContentPreference>
   ) {}
 
   async savePreference({

@@ -7,6 +7,7 @@ import { AuthModule } from '../auth/auth.module';
 import { ReactionsController } from './reactions.controller';
 import { ReactionsService } from './reactions.service';
 import Reaction, { ReactionSchema } from '../../models/reaction.model';
+import ReactionToggle, { ReactionToggleSchema } from '../../models/reactionToggle.model';
 import Quote, { QuoteSchema } from '../../models/quote.model';
 
 @Module({
@@ -16,6 +17,7 @@ import Quote, { QuoteSchema } from '../../models/quote.model';
     ThrottlerModule,
     MongooseModule.forFeature([
       { name: Reaction.modelName, schema: ReactionSchema },
+      { name: ReactionToggle.modelName, schema: ReactionToggleSchema },
       { name: Quote.modelName, schema: QuoteSchema },
     ]),
   ],

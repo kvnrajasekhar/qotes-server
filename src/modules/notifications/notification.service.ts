@@ -65,6 +65,7 @@ const sendRealtimeNotification = async (recipientId: string, notification: INoti
 
     if (socketIds && socketIds.size > 0) {
       socketIds.forEach(socketId => {
+        io.to(socketId).emit('notification.created', notification);
         io.to(socketId).emit('notification:new', notification);
       });
       return true;

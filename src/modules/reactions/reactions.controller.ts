@@ -2,6 +2,7 @@ import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import {
   BadRequestException,
   Body,
+  Headers,
   Controller,
   Get,
   Param,
@@ -32,7 +33,8 @@ export class ReactionsController {
   async toggleReaction(
     @Param('quoteId') quoteId: string,
     @Request() req: AuthenticatedRequest,
-    @Body() body: { type?: unknown }
+    @Body() body: { type?: unknown },
+    @Headers('idempotency-key') idempotencyKey?: string
   ) {
     const userId = req.user?.userId || req.user?.id;
     if (!userId) {
@@ -41,8 +43,16 @@ export class ReactionsController {
     if (!body || typeof body.type !== 'string') {
       throw new BadRequestException('Reaction type is required');
     }
+    if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+      throw new BadRequestException('Idempotency-Key must be 8 to 128 characters');
+    }
 
-    const data = await this.reactionsService.toggleReaction(userId, quoteId, body.type);
+    const data = await this.reactionsService.toggleReaction(
+      userId,
+      quoteId,
+      body.type,
+      idempotencyKey
+    );
 
     return {
       success: true,
