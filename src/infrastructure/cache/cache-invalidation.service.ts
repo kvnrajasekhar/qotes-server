@@ -151,6 +151,7 @@ export class CacheInvalidationService {
 
   private async handleQuoteCreate(data: { quoteId: string; creatorId: string }): Promise<void> {
     try {
+      await this.userCache.invalidateUserCache(data.creatorId);
       await this.quoteCache.invalidateUserQuotesCache(data.creatorId);
       await this.quoteCache.invalidateFeedCaches();
       await this.searchCache.invalidateAllSearchCache();
@@ -172,6 +173,7 @@ export class CacheInvalidationService {
 
   private async handleQuoteDelete(data: { quoteId: string; creatorId: string }): Promise<void> {
     try {
+      await this.userCache.invalidateUserCache(data.creatorId);
       await this.quoteCache.invalidateQuoteCache(data.quoteId);
       await this.quoteCache.invalidateUserQuotesCache(data.creatorId);
       await this.quoteCache.invalidateFeedCaches();

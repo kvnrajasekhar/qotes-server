@@ -107,6 +107,12 @@ export class QuotesService {
         { session }
       );
 
+      await this.userModel.updateOne(
+        { _id: creator },
+        { $inc: { 'stats.quoteCount': 1 } },
+        { session }
+      );
+
       if (isRequote) {
         await this.quoteModel.updateOne(
           { _id: parentQuoteId },
@@ -227,6 +233,11 @@ export class QuotesService {
       }
       const result = await this.quoteModel.deleteOne({ _id: quote._id, creator }, { session });
       if (!result.deletedCount) throw new NotFoundException('Quote not found');
+      await this.userModel.updateOne(
+        { _id: creator, 'stats.quoteCount': { $gt: 0 } },
+        { $inc: { 'stats.quoteCount': -1 } },
+        { session }
+      );
     });
     if (quote) {
       // Invalidate quote cache

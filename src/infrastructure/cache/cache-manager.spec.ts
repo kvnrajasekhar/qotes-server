@@ -52,4 +52,16 @@ describe('CacheManagerService', () => {
 
         expect(res).toBeNull();
     });
+
+    it('invalidates the actual profile and stats keys when user data changes', async () => {
+        const redisUtils = require('../../shared/utils/redis.utils');
+        redisUtils.RedisKeys.userProfile = (id: string) => `qotes:user:profile:${id}`;
+        redisUtils.RedisKeys.userStats = (id: string) => `qotes:user:stats:${id}`;
+        redisUtils.cacheDel.mockResolvedValue(true);
+        redisUtils.cacheDelPattern.mockResolvedValue(0);
+        const { CacheManagerService } = require('./cache-manager.service');
+        await new CacheManagerService().invalidateUserCache('creator');
+        expect(redisUtils.cacheDel).toHaveBeenCalledWith('qotes:user:profile:creator');
+        expect(redisUtils.cacheDel).toHaveBeenCalledWith('qotes:user:stats:creator');
+    });
 });

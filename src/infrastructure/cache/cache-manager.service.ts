@@ -314,6 +314,8 @@ export class CacheManagerService {
    * Invalidate user-related cache
    */
   async invalidateUserCache(userId: string): Promise<void> {
+    await this.delete(RedisKeys.userProfile(userId));
+    await this.delete(RedisKeys.userStats(userId));
     await this.invalidateByPrefix(`qotes:user:${userId}`);
     await this.invalidateByPrefix(`qotes:feed:following:${userId}`);
     await this.invalidateByPrefix(`qotes:user:quotes:${userId}`);
