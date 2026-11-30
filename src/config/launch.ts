@@ -1,8 +1,14 @@
 import { NextFunction, Request, Response } from 'express';
 
 export function corsOrigins(): string[] {
+  const renderOrigin =
+    process.env.RENDER_EXTERNAL_URL ||
+    (process.env.RENDER_EXTERNAL_HOSTNAME ? `https://${process.env.RENDER_EXTERNAL_HOSTNAME}` : '');
+
   const origins = (
     process.env.CORS_ORIGINS ||
+    process.env.SOCKET_CORS_ORIGIN ||
+    renderOrigin ||
     (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8081')
   )
     .split(',')

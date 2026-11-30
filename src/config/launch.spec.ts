@@ -9,11 +9,25 @@ describe('production transport boundary', () => {
   it('requires explicit HTTPS origins and rejects wildcard configuration', () => {
     process.env.NODE_ENV = 'production';
     delete process.env.CORS_ORIGINS;
+    delete process.env.SOCKET_CORS_ORIGIN;
+    delete process.env.RENDER_EXTERNAL_URL;
+    delete process.env.RENDER_EXTERNAL_HOSTNAME;
     expect(() => corsOrigins()).toThrow();
     process.env.CORS_ORIGINS = '*';
     expect(() => corsOrigins()).toThrow();
     process.env.CORS_ORIGINS = 'https://app.example.com';
     expect(corsOrigins()).toEqual(['https://app.example.com']);
+  });
+
+  it('falls back to SOCKET_CORS_ORIGIN or Render hostname in production when CORS_ORIGINS is not set', () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.CORS_ORIGINS;
+    process.env.SOCKET_CORS_ORIGIN = 'https://socket.example.com';
+    expect(corsOrigins()).toEqual(['https://socket.example.com']);
+
+    delete process.env.SOCKET_CORS_ORIGIN;
+    process.env.RENDER_EXTERNAL_HOSTNAME = 'qotes-server.onrender.com';
+    expect(corsOrigins()).toEqual(['https://qotes-server.onrender.com']);
   });
 
   it('blocks insecure writes and untrusted browser origins before handlers run', () => {
