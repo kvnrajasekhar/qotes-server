@@ -29,15 +29,18 @@ async function bootstrap() {
 
   const origins = corsOrigins();
   const expressApp = app.getHttpAdapter().getInstance();
-  if (process.env.TRUST_PROXY)
+  if (process.env.TRUST_PROXY) {
     expressApp.set(
       'trust proxy',
       process.env.TRUST_PROXY.split(',').map(value => value.trim())
     );
+  } else if (process.env.RENDER || process.env.NODE_ENV === 'production') {
+    expressApp.set('trust proxy', 1);
+  }
   expressApp.disable('x-powered-by');
   app.use(transportSecurity(origins));
   app.enableCors({
-    origin: origins,
+    origin: origins.includes('*') ? true : origins,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
     allowedHeaders: [
@@ -70,7 +73,7 @@ async function bootstrap() {
   app.useGlobalFilters(new HttpExceptionFilter());
 
   const port = process.env.PORT || 3000;
-  const server = await app.listen(port);
+  const server = await app.listen(port, '0.0.0.0');
 
   logger.info('HTTP server started', {
     port,

@@ -229,7 +229,12 @@ export class AuthService {
       return { success: true, message: 'If account exists, email sent' };
     }
     const JWT_SECRET = this.configService.get('JWT_SECRET');
-    const LOCALHOST = this.configService.get('LOCALHOST') || 'http://localhost:3030';
+    const defaultHost =
+      process.env.RENDER_EXTERNAL_URL ||
+      (process.env.RENDER_EXTERNAL_HOSTNAME
+        ? `https://${process.env.RENDER_EXTERNAL_HOSTNAME}`
+        : 'http://localhost:3030');
+    const LOCALHOST = this.configService.get('LOCALHOST') || defaultHost;
     if (process.env.NODE_ENV === 'production' && new URL(LOCALHOST).protocol !== 'https:') {
       throw new Error('LOCALHOST must be a public HTTPS password reset web origin in production');
     }

@@ -27,9 +27,10 @@ const initializeSocket = (server: HttpServer): Server => {
     return io;
   }
 
+  const origins = corsOrigins();
   io = new Server(server, {
     cors: {
-      origin: corsOrigins(),
+      origin: origins.includes('*') ? '*' : origins,
       methods: ['GET', 'POST'],
     },
     transports: ['websocket', 'polling'],
