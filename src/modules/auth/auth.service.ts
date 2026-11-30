@@ -230,6 +230,9 @@ export class AuthService {
     }
     const JWT_SECRET = this.configService.get('JWT_SECRET');
     const LOCALHOST = this.configService.get('LOCALHOST') || 'http://localhost:3030';
+    if (process.env.NODE_ENV === 'production' && new URL(LOCALHOST).protocol !== 'https:') {
+      throw new Error('LOCALHOST must be a public HTTPS password reset web origin in production');
+    }
     const secret = JWT_SECRET + user.password;
 
     const payload = {

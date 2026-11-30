@@ -14,17 +14,19 @@ import {
   Body,
 } from '@nestjs/common';
 import { QuotesService } from './quotes.service';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import { AuthGuard } from '../../shared/guards/auth.guard';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
 
 @Controller('quote')
 @UseInterceptors(ResponseInterceptor)
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, ThrottlerGuard)
 export class QuotesController {
   constructor(private quotesService: QuotesService) {}
 
   @Post()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   async createQuote(@Request() req: AuthenticatedRequest, @Body() body: Record<string, unknown>) {
     const {
       text,
@@ -124,6 +126,7 @@ export class QuotesController {
   }
 
   @Patch(':id')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   async updateQuote(
     @Request() req: AuthenticatedRequest,
     @Param('id') quoteId: string,
@@ -142,6 +145,7 @@ export class QuotesController {
   }
 
   @Delete(':id')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   async deleteQuote(@Param('id') quoteId: string, @Request() req: AuthenticatedRequest) {
     const deletedQuote = await this.quotesService.deleteQuote(quoteId, req.user.userId);
     if (!deletedQuote) {

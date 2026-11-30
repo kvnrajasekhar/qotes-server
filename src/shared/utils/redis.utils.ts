@@ -40,7 +40,7 @@ const redis = new Redis(formattedRedisUrl, {
   // Required for TLS handshakes with Upstash SNI
   tls: isTlsRequired
     ? {
-        rejectUnauthorized: false, // Prevents self-signed or intermediate chain rejections
+        rejectUnauthorized: true,
       }
     : undefined,
   family: 4, // Force IPv4 to prevent hanging on dual-stack cloud networks

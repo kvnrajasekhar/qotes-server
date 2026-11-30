@@ -1,8 +1,6 @@
 const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
 
 export const forgotPasswordLink = async (userMail: string, link: string): Promise<void> => {
-  console.log('inside forgot mailer', link);
-
   const apiKey = process.env.BREVO_API_KEY;
   if (!apiKey) {
     throw new Error('BREVO_API_KEY environment variable is missing');

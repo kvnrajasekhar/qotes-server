@@ -4,6 +4,7 @@ import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import notificationService from './notification.service';
 import { SOCKET_EVENTS } from './notification.constants';
+import { corsOrigins } from '../../config/launch';
 
 export interface NotificationSocket extends Socket {
   userId?: string;
@@ -28,7 +29,7 @@ const initializeSocket = (server: HttpServer): Server => {
 
   io = new Server(server, {
     cors: {
-      origin: process.env.SOCKET_CORS_ORIGIN || 'http://localhost:3001',
+      origin: corsOrigins(),
       methods: ['GET', 'POST'],
     },
     transports: ['websocket', 'polling'],

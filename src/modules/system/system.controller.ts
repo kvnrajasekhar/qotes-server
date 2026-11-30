@@ -1,8 +1,30 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Res, Req, UnauthorizedException } from '@nestjs/common';
+import { Request, Response } from 'express';
+import { timingSafeEqual } from 'crypto';
+import { getMetricsSnapshot, toPrometheus } from '../../shared/observability/metrics';
 import { SystemService } from './system.service';
 
 @Controller()
 export class RootController {
+  constructor(private readonly systemService: SystemService) {}
+
+  @Get('health')
+  health() {
+    return this.systemService.healthCheck();
+  }
+
+  @Get('ready')
+  ready(@Res({ passthrough: true }) res: Response) {
+    const result = this.systemService.readyCheck();
+    res.status(result.statusCode);
+    return result;
+  }
+
+  @Get('metrics')
+  metrics(@Req() req: Request, @Res() res: Response) {
+    authorizeMetrics(req);
+    res.type('text/plain').send(toPrometheus(getMetricsSnapshot()));
+  }
   @Get()
   getRoot() {
     return {
@@ -24,12 +46,28 @@ export class SystemController {
   }
 
   @Get('ready')
-  readyCheck() {
-    return this.systemService.readyCheck();
+  readyCheck(@Res({ passthrough: true }) res: Response) {
+    const result = this.systemService.readyCheck();
+    res.status(result.statusCode);
+    return result;
   }
 
   @Get('metrics')
-  metrics() {
+  metrics(@Req() req: Request) {
+    authorizeMetrics(req);
     return this.systemService.getMetrics();
+  }
+}
+
+function authorizeMetrics(req: Request) {
+  if (process.env.NODE_ENV !== 'production' && !process.env.METRICS_TOKEN) return;
+  const expected = Buffer.from(`Bearer ${process.env.METRICS_TOKEN || ''}`);
+  const actual = Buffer.from(req.headers.authorization || '');
+  if (
+    !process.env.METRICS_TOKEN ||
+    expected.length !== actual.length ||
+    !timingSafeEqual(expected, actual)
+  ) {
+    throw new UnauthorizedException('Metrics authentication required');
   }
 }

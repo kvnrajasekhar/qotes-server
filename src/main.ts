@@ -11,6 +11,8 @@ import { HttpExceptionFilter } from './shared/filters/http-exception.filter';
 import { requestLogger } from './shared/middlewares/logger.middleware';
 import { observeRequest } from './shared/observability/metrics';
 import cookieParser from 'cookie-parser';
+import { corsOrigins, transportSecurity } from './config/launch';
+import { mountLaunchPages } from './modules/system/launch-pages';
 
 async function bootstrap() {
   logger.info('Starting application bootstrap', {
@@ -25,14 +27,29 @@ async function bootstrap() {
     logger: ['log', 'error', 'warn', 'debug', 'verbose'],
   });
 
+  const origins = corsOrigins();
+  const expressApp = app.getHttpAdapter().getInstance();
+  if (process.env.TRUST_PROXY)
+    expressApp.set(
+      'trust proxy',
+      process.env.TRUST_PROXY.split(',').map(value => value.trim())
+    );
+  expressApp.disable('x-powered-by');
+  app.use(transportSecurity(origins));
   app.enableCors({
-    origin: (process.env.CORS_ORIGINS || 'http://localhost:8081')
-      .split(',')
-      .map(origin => origin.trim())
-      .filter(Boolean),
+    origin: origins,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Client-Platform',
+      'X-Refresh-Token',
+      'Idempotency-Key',
+    ],
   });
+
+  mountLaunchPages(expressApp);
 
   app.use(cookieParser());
   app.use(requestLogger);

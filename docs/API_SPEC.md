@@ -1454,83 +1454,61 @@ Avatar removal from Cloudinary is best effort after the database commit.
 
 ---
 
-## 9. Observability Endpoints
+## 9. Observability and Launch Endpoints
+
+All paths in this section are root-relative; no /v1 prefix is configured.
 
 ### 9.1 Health Check
 
-**Endpoint**: `GET /health`  
-**Authentication**: None  
-**Rate Limit**: None
-
-**Success Response (200)**:
-
-```json
-{
-  "status": "ok",
-  "timestamp": "2026-09-25T10:30:00.000Z",
-  "uptime": 86400
-}
-```
+GET /health (alias /system/health) returns HTTP 200 in the normal envelope,
+with data containing status='ok' and timestamp. No authentication is required.
 
 ### 9.2 Readiness Check
 
-**Endpoint**: `GET /ready`  
-**Authentication**: None  
-**Rate Limit**: None
-
-**Success Response (200)**:
-
-```json
-{
-  "status": "ready",
-  "checks": {
-    "database": "ok",
-    "redis": "ok",
-    "kafka": "ok"
-  }
-}
-```
-
-**Failure Response (503)**:
-
-```json
-{
-  "status": "not-ready",
-  "checks": {
-    "database": "failed",
-    "redis": "ok",
-    "kafka": "ok"
-  }
-}
-```
+GET /ready (alias /system/ready) returns actual HTTP 200 or 503 in the normal
+envelope. Data contains ready, service, dependencies; mongodb, redis and kafka
+include required, ready and state fields. MongoDB is required; Redis and Kafka
+are currently optional for this probe. Monitor queue/cache failures separately.
+A database outage returns success=false, statusCode=503, data.ready=false.
 
 ### 9.3 Metrics
 
-**Endpoint**: `GET /metrics`  
-**Authentication**: None (internal use)  
-**Rate Limit**: None  
-**Format**: Prometheus text format
+GET /metrics returns Prometheus text without a JSON envelope. Metrics include
+qotes_process_uptime_seconds, qotes_http_requests_total,
+qotes_http_average_response_time_ms, qotes_process_memory_bytes,
+qotes_http_responses_total and qotes_http_route_requests_total.
+GET /system/metrics retains its JSON metrics snapshot in the normal envelope.
+Both require Authorization: Bearer <METRICS_TOKEN> in production; missing/invalid
+credentials return 401. Restrict metrics ingress to monitoring clients. Counters
+are per process and reset on restart. Mean response time is not P95.
 
-**Response (text/plain)**:
+### 9.4 Public Launch Assets
 
-```
-# HELP http_request_duration_seconds Duration of HTTP requests in seconds
-# TYPE http_request_duration_seconds histogram
-http_request_duration_seconds_bucket{le="0.1"} 1234
-http_request_duration_seconds_bucket{le="0.5"} 4567
-http_request_duration_seconds_bucket{le="1.0"} 7890
-http_request_duration_seconds_bucket{le="+Inf"} 8901
-http_request_duration_seconds_sum 450.5
-http_request_duration_seconds_count 8901
+GET /.well-known/apple-app-site-association and /.well-known/assetlinks.json
+return JSON without a redirect. GET /privacy, /terms, /community-guidelines,
+/support, /account-deletion return HTML outside the JSON response interceptor.
+Files are served from public/launch or LAUNCH_PUBLIC_DIR; missing reviewed assets
+return 503 in the standard error envelope. Association files require actual signing
+identities. Support and deletion pages are included; policy content and association
+assets are still deployment inputs. Host them on the domain used in shared links.
 
-# HELP active_connections Number of active connections
-# TYPE active_connections gauge
-active_connections 42
+### 9.5 Production Transport and Rate Limits
 
-# HELP redis_commands_total Total Redis commands executed
-# TYPE redis_commands_total counter
-redis_commands_total 1234567
-```
+Production requires exact HTTPS origins in CORS_ORIGINS. REST and Socket.IO share
+the allowlist. Credentialed requests allow Content-Type, Authorization,
+X-Client-Platform, X-Refresh-Token and Idempotency-Key headers. HTTPS is required
+except for health probes. Forwarded protocol/IP headers are trusted only from
+TRUST_PROXY addresses. Browser writes from unlisted origins return 403. Refresh
+cookies use HttpOnly, Secure in production, SameSite=Lax, path=/.
+
+Limits per client IP, per handler, per minute: login 5; signup/forgot/reset/
+update-password 3; refresh 10; quote writes 10; reaction toggle 20; follow 20;
+bookmark writes 20. Exceeded limits return 429 in the usual error envelope.
+Counters are per process; configure shared enforcement before multiple replicas.
+
+See [launch evidence and operations runbooks](operations/LAUNCH_READINESS.md)
+for probe results, recovery drills, mail, moderation, monitoring, incident response,
+and staging performance/security acceptance.
 
 ---
 

@@ -22,14 +22,13 @@ const requestLogger = (req: AuthenticatedRequest, res: Response, next: NextFunct
     withTraceId(traceId, () => {
       logger.info('HTTP request completed', {
         method: req.method,
-        url: req.originalUrl,
+        url: req.route?.path || 'unmatched',
         statusCode: res.statusCode,
         durationMs: Number(durationMs.toFixed(2)),
         userId,
-        route: req.route?.path || req.originalUrl,
+        route: req.route?.path || 'unmatched',
         ip: req.ip,
         userAgent: req.headers['user-agent'],
-        referer: req.headers.referer || req.headers.referrer,
       });
     });
   });
@@ -39,7 +38,7 @@ const requestLogger = (req: AuthenticatedRequest, res: Response, next: NextFunct
       withTraceId(traceId, () => {
         logger.warn('HTTP request closed before response finished', {
           method: req.method,
-          url: req.originalUrl,
+          url: req.route?.path || 'unmatched',
           userId,
           ip: req.ip,
         });
@@ -74,7 +73,7 @@ const errorHandler = (
     logger.error('Unhandled request error', {
       status,
       method: req.method,
-      path: req.originalUrl,
+      path: req.route?.path || 'unmatched',
       userId,
       error,
     });

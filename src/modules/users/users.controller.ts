@@ -24,6 +24,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
 import { UsersService } from './users.service';
@@ -203,6 +204,8 @@ export class UsersController {
   }
 
   @Post('follow/:id')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   async toggleFollow(@Req() req: AuthenticatedRequest, @Param('id') targetId: string) {
