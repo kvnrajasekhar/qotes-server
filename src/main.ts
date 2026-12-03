@@ -1,5 +1,4 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { connectToDatabase } from './config/database';
 import { connectKafka } from './infrastructure/kafka/config/kafka.config';
@@ -13,6 +12,8 @@ import { observeRequest } from './shared/observability/metrics';
 import cookieParser from 'cookie-parser';
 import { corsOrigins, transportSecurity } from './config/launch';
 import { mountLaunchPages } from './modules/system/launch-pages';
+import { createApiValidationPipe } from './shared/validation/api-validation.pipe';
+import { JwtStrategy } from './modules/auth/strategies/jwt.strategy';
 
 async function bootstrap() {
   logger.info('Starting application bootstrap', {
@@ -58,13 +59,7 @@ async function bootstrap() {
   app.use(requestLogger);
   app.use(observeRequest);
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    })
-  );
+  app.useGlobalPipes(createApiValidationPipe());
 
   // Apply global response interceptor for consistent API responses
   app.useGlobalInterceptors(new ResponseInterceptor());
@@ -81,7 +76,7 @@ async function bootstrap() {
   });
 
   // Initialize Socket.IO
-  initializeSocket(server);
+  initializeSocket(server, app.get(JwtStrategy));
 
   // Start optional Kafka messaging
   if (process.env.ENABLE_KAFKA === 'true') {

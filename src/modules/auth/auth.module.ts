@@ -8,7 +8,9 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
-import { AuthGuard } from '../../shared/guards/auth.guard';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { ACCESS_TOKEN_TTL_SECONDS, AuthSessionStore } from './auth-session.store';
+import { CacheModule } from '../../infrastructure/cache/cache.module';
 import { UserSchema } from '../../models/user.model';
 import { tokenSchema } from '../../models/token.model';
 import { MediaModule } from '../../infrastructure/media/media.module';
@@ -27,16 +29,17 @@ import { KafkaModule } from '../../infrastructure/kafka/kafka.module';
       inject: [ConfigService],
       useFactory: async (configService: ConfigService) => ({
         secret: configService.get<string>('JWT_SECRET'),
-        signOptions: { expiresIn: '25m' },
+        signOptions: { expiresIn: ACCESS_TOKEN_TTL_SECONDS },
       }),
     }),
     ThrottlerModule,
+    CacheModule,
     MediaModule,
     MailerModule,
     KafkaModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, AuthGuard],
-  exports: [AuthService, AuthGuard, JwtModule, PassportModule, MongooseModule],
+  providers: [AuthService, JwtStrategy, JwtAuthGuard, AuthSessionStore],
+  exports: [AuthService, JwtAuthGuard, JwtModule, PassportModule, MongooseModule],
 })
 export class AuthModule {}

@@ -1,10 +1,9 @@
-import User from '../../models/user.model';
-import jwt, { JwtPayload } from 'jsonwebtoken';
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import notificationService from './notification.service';
 import { SOCKET_EVENTS } from './notification.constants';
 import { corsOrigins } from '../../config/launch';
+import type { JwtStrategy } from '../auth/strategies/jwt.strategy';
 
 export interface NotificationSocket extends Socket {
   userId?: string;
@@ -21,7 +20,10 @@ interface NotificationReadPayload {
 
 let io: Server | null = null;
 
-const initializeSocket = (server: HttpServer): Server => {
+const initializeSocket = (
+  server: HttpServer,
+  auth: Pick<JwtStrategy, 'authenticateSocket'>
+): Server => {
   if (io) {
     console.warn('Socket.IO already initialized');
     return io;
@@ -44,14 +46,9 @@ const initializeSocket = (server: HttpServer): Server => {
     }
 
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || '') as string | JwtPayload;
-      if (typeof decoded !== 'object' || decoded === null || !('userId' in decoded)) {
-        throw new Error('Invalid token payload');
-      }
-      const user = await User.findById(decoded.userId).select('isBanned').lean();
-      if (!user || user.isBanned) throw new Error('Invalid account');
-      socket.userId = String(user._id);
-      socket.username = typeof decoded.username === 'string' ? decoded.username : undefined;
+      const user = await auth.authenticateSocket(token);
+      socket.userId = user.userId;
+      socket.username = user.username;
       next();
     } catch {
       next(new Error('Authentication error: Invalid token'));
@@ -59,6 +56,17 @@ const initializeSocket = (server: HttpServer): Server => {
   });
 
   io.on('connection', (socket: Socket & { userId?: string; username?: string }) => {
+    const token: string = socket.handshake.auth.token;
+    socket.use((_packet, next) => {
+      void auth.authenticateSocket(token).then(
+        () => next(),
+        () => socket.disconnect(true)
+      );
+    });
+    // Recheck idle connections across replicas so they stop receiving notifications after revocation.
+    const recheck = setInterval(() => {
+      void auth.authenticateSocket(token).catch(() => socket.disconnect(true));
+    }, 15000).unref();
     void socket.join('user:' + socket.userId);
     console.log(`User connected: ${socket.userId}, Socket ID: ${socket.id}`);
 
@@ -87,6 +95,7 @@ const initializeSocket = (server: HttpServer): Server => {
     });
 
     socket.on('disconnect', (reason: string) => {
+      clearInterval(recheck);
       console.log(
         `User disconnected: ${socket.userId}, Socket ID: ${socket.id}, Reason: ${reason}`
       );

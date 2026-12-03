@@ -10,14 +10,14 @@ import { Response } from 'express';
 
 describe('AuthController', () => {
   let controller: AuthController;
-  let authService: jest.Mocked<Pick<AuthService, 'login' | 'refreshAccessToken' | 'deleteRefreshToken'>>;
+  let authService: jest.Mocked<Pick<AuthService, 'login' | 'refreshAccessToken' | 'logout'>>;
   let res: jest.Mocked<Pick<Response, 'cookie' | 'clearCookie'>>;
 
   beforeEach(() => {
     authService = {
       login: jest.fn(),
       refreshAccessToken: jest.fn(),
-      deleteRefreshToken: jest.fn(),
+      logout: jest.fn(),
     };
     controller = new AuthController(authService as unknown as AuthService);
     res = {
@@ -179,15 +179,18 @@ describe('AuthController', () => {
   });
 
   describe('logout', () => {
+    const user = { userId: 'user-1' };
+    const headers = { authorization: 'Bearer access-token' };
+
     it('deletes refreshToken from cookie and clears cookie', async () => {
       const result = await controller.logout(
-        makeReq({ cookies: { refreshToken: 'refresh-cookie' } }),
+        makeReq({ user, headers, cookies: { refreshToken: 'refresh-cookie' } }),
         res as unknown as Response,
         {}
       );
 
-      expect(authService.deleteRefreshToken).toHaveBeenCalledWith('refresh-cookie');
-      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
+      expect(authService.logout).toHaveBeenCalledWith('user-1', 'access-token', 'refresh-cookie');
+      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', expect.objectContaining({ httpOnly: true, path: '/' }));
       expect(result).toEqual({
         success: true,
         statusCode: 200,
@@ -198,21 +201,21 @@ describe('AuthController', () => {
 
     it('deletes refreshToken from body when no cookie is sent', async () => {
       const result = await controller.logout(
-        makeReq({ headers: { 'x-client-platform': 'native' } }),
+        makeReq({ user, headers: { ...headers, 'x-client-platform': 'native' } }),
         res as unknown as Response,
         { refreshToken: 'refresh-body' }
       );
 
-      expect(authService.deleteRefreshToken).toHaveBeenCalledWith('refresh-body');
-      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
+      expect(authService.logout).toHaveBeenCalledWith('user-1', 'access-token', 'refresh-body');
+      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', expect.objectContaining({ path: '/' }));
       expect(result.statusCode).toBe(200);
     });
 
-    it('succeeds idempotently when no refreshToken is provided', async () => {
-      const result = await controller.logout(makeReq(), res as unknown as Response, {});
+    it('revokes the access session without requiring a refresh token', async () => {
+      const result = await controller.logout(makeReq({ user, headers }), res as unknown as Response, {});
 
-      expect(authService.deleteRefreshToken).not.toHaveBeenCalled();
-      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
+      expect(authService.logout).toHaveBeenCalledWith('user-1', 'access-token', undefined);
+      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', expect.objectContaining({ path: '/' }));
       expect(result.statusCode).toBe(200);
     });
   });

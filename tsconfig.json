@@ -10,8 +10,6 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
-    "moduleResolution": "node",
-    "ignoreDeprecations": "6.0",
     "allowJs": true,
     "checkJs": false,
     "noEmit": false,
@@ -25,7 +23,6 @@
     "strictBindCallApply": false,
     "strictPropertyInitialization": false,
     "noImplicitThis": false,
-    "alwaysStrict": false,
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "noImplicitReturns": false,
@@ -36,12 +33,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*"],
-  "exclude": [
-    "node_modules",
-    "dist",
-    "logs",
-    "uploads",
-    "**/*.spec.js",
-    "**/*.test.js"
-  ]
+  "exclude": ["node_modules", "dist", "logs", "uploads", "**/*.spec.js", "**/*.test.js"]
 }

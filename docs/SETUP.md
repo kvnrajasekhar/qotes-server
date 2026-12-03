@@ -286,6 +286,16 @@ credentialed API requests. Set it to the exact Expo Web origin(s) used by your
 client (for example, `https://app.example.com` in production). The development
 default is `http://localhost:8081`.
 
+Use the same `REDIS_URL` for all API replicas in an environment. Production
+Redis must keep session data for its full TTL, with persistence and a
+`noeviction` policy. Readiness requires both MongoDB and Redis. Switch traffic
+to the updated replicas as a group because older replicas still use MongoDB
+for refresh tokens. Keep the legacy MongoDB token records and JWT secrets during
+the rollout. Valid legacy refresh tokens move to Redis on their first refresh
+and expire within seven days of their original issue date.
+If reverting to the legacy session implementation, rotate both JWT secrets
+and require clients to sign in again so old MongoDB tokens cannot reactivate.
+
 ### 3.2 Frontend Environment (.env.example)
 
 Create `.env` file in `qotes-app/` directory:

@@ -5,6 +5,11 @@ import { connectToDatabase } from './config/database';
 import { connectKafka } from './infrastructure/kafka/config/kafka.config';
 import initTopics from './infrastructure/kafka/initTopics';
 import { initializeSocket } from './modules/notifications/notification.socket';
+import { ConfigService } from '@nestjs/config';
+import User from './models/user.model';
+import { JwtStrategy } from './modules/auth/strategies/jwt.strategy';
+import { AuthSessionStore } from './modules/auth/auth-session.store';
+import { redis } from './shared/utils/redis.utils';
 
 dotenv.config();
 
@@ -67,7 +72,7 @@ const startServer = async (): Promise<void> => {
   });
 
   // Initialize Socket.IO
-  initializeSocket(server);
+  initializeSocket(server, new JwtStrategy(new ConfigService(), User, new AuthSessionStore(redis)));
 
   await startOptionalMessaging();
 };

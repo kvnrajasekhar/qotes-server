@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   InternalServerErrorException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -20,6 +21,7 @@ import { IToken } from '../../models/token.model';
 import { forgotPasswordLink } from '../../infrastructure/mailer/forgotPasswordMailer';
 import { CloudinaryService } from '../../infrastructure/media/cloudinary.service';
 import { Inject } from '@nestjs/common';
+import { AuthSessionStore, REFRESH_TOKEN_TTL_SECONDS, tokenDigest } from './auth-session.store';
 
 @Injectable()
 export class AuthService {
@@ -29,7 +31,8 @@ export class AuthService {
     private jwtService: JwtService,
     private configService: ConfigService,
     @Inject('CLOUDINARY_SERVICE') private cloudinaryService: CloudinaryService,
-    @Inject('KAFKA_PRODUCER') private kafkaProducer: Producer
+    @Inject('KAFKA_PRODUCER') private kafkaProducer: Producer,
+    private readonly sessions: AuthSessionStore
   ) {}
 
   async findUserByUsernameOrEmail(identifier: string) {
@@ -42,23 +45,24 @@ export class AuthService {
 
   async login(identifier: string, password: string) {
     const user = await this.findUserByUsernameOrEmail(identifier);
-    if (!user) return null;
+    if (!user || user.isBanned) return null;
 
     const isValidPassword = await bcrypt.compare(password, user.password);
     if (!isValidPassword) return null;
 
-    const payload = {
-      userId: user._id,
-      username: user.username,
-    };
-
-    const accessToken = this.jwtService.sign(payload, { expiresIn: '25m' });
-    const refreshToken = this.signRefreshToken(user._id.toString());
-
     const userId = user._id.toString();
-    await this.saveRefreshToken(userId, refreshToken);
-    if (!(await this.userModel.exists({ _id: userId, isBanned: { $ne: true } }))) {
-      await this.deleteRefreshToken(refreshToken);
+    const sessionId = randomUUID();
+    const accessToken = this.jwtService.sign({ userId, username: user.username, sid: sessionId });
+    const refreshToken = this.signRefreshToken(userId, sessionId);
+    await this.sessions.start(userId, sessionId, refreshToken);
+    if (
+      !(await this.userModel.exists({
+        _id: userId,
+        password: user.password,
+        isBanned: { $ne: true },
+      }))
+    ) {
+      await this.sessions.end(userId, sessionId, accessToken, 0);
       return null;
     }
 
@@ -96,6 +100,16 @@ export class AuthService {
     const filePath = avatarFile?.path || null;
 
     try {
+      const existing = await this.userModel
+        .findOne({ $or: [{ username }, { email }] })
+        .select('username email')
+        .lean();
+      if (existing) {
+        throw new ConflictException(
+          existing.username === username ? 'Username already exists' : 'Email already exists'
+        );
+      }
+
       // 1. ONLY upload if a physical file path or buffer actually exists
       if (avatarFile && filePath) {
         avatarUrl = await this.cloudinaryService.uploadImage(filePath);
@@ -134,19 +148,23 @@ export class AuthService {
         await fs.unlink(filePath).catch(() => {});
       }
 
-      const message = error instanceof Error ? error.message : 'Failed to create user account';
+      if (avatarUrl) {
+        const publicId = this.cloudinaryService.getPublicIdFromUrl(avatarUrl);
+        if (publicId) await this.cloudinaryService.deleteImage(publicId).catch(() => {});
+      }
+      if (error instanceof ConflictException) throw error;
+      const duplicate = error as { code?: number; keyPattern?: Record<string, number> };
+      if (duplicate?.code === 11000) {
+        if (duplicate.keyPattern?.username) throw new ConflictException('Username already exists');
+        if (duplicate.keyPattern?.email) throw new ConflictException('Email already exists');
+        throw new ConflictException('Username or email already exists');
+      }
       console.error(
         'CRITICAL ERROR inside saveUser:',
         error instanceof Error ? error.message : error
       );
-      throw new InternalServerErrorException(message);
+      throw new InternalServerErrorException('Failed to create user account');
     }
-  }
-
-  async saveRefreshToken(userId: string, token: string) {
-    await this.tokenModel.deleteMany({ userId: userId });
-    const newToken = new this.tokenModel({ userId, refreshToken: token });
-    return await newToken.save();
   }
 
   async savePasswordResetToken(userId: string, token: string, expiresAt: Date) {
@@ -158,12 +176,22 @@ export class AuthService {
     return await resetToken.save();
   }
 
-  async deleteRefreshToken(token: string) {
-    return await this.tokenModel.deleteOne({ refreshToken: token });
-  }
-
-  async findToken(token: string) {
-    return await this.tokenModel.findOne({ refreshToken: token });
+  async logout(userId: string, accessToken: string, refreshToken?: string) {
+    // The HTTP guard has already verified the same bearer token.
+    const { sid, exp } = jwt.decode(accessToken) as JwtPayload;
+    const remainingSeconds = Math.max(0, (exp ?? 0) - Math.floor(Date.now() / 1000));
+    let legacySessionId: string | undefined;
+    if (!sid && refreshToken) {
+      try {
+        const claims = this.verifyRefreshToken(refreshToken);
+        if (typeof claims === 'object' && claims.userId === userId) {
+          legacySessionId = typeof claims.sid === 'string' ? claims.sid : tokenDigest(refreshToken);
+        }
+      } catch {
+        // An expired or malformed cookie does not prevent revoking the bearer token.
+      }
+    }
+    await this.sessions.end(userId, sid, accessToken, sid ? 0 : remainingSeconds, legacySessionId);
   }
 
   async findUserById(userId: string) {
@@ -172,10 +200,8 @@ export class AuthService {
 
   async refreshAccessToken(refreshToken: string) {
     let decoded: string | JwtPayload;
-    const REFRESH_SECRET = this.configService.get('REFRESH_SECRET');
-
     try {
-      decoded = jwt.verify(refreshToken, REFRESH_SECRET || '');
+      decoded = this.verifyRefreshToken(refreshToken);
     } catch {
       throw new UnauthorizedException('Expired or invalid refresh token');
     }
@@ -186,8 +212,10 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token payload');
     }
 
-    const tokenRecord = await this.findToken(refreshToken);
-    if (!tokenRecord || tokenRecord.userId.toString() !== userId) {
+    const existingSessionId =
+      typeof decoded === 'object' && typeof decoded.sid === 'string' ? decoded.sid : undefined;
+    const legacy = !existingSessionId;
+    if (legacy && !(await this.tokenModel.exists({ userId, refreshToken }))) {
       throw new UnauthorizedException('Invalid refresh token state');
     }
 
@@ -200,25 +228,35 @@ export class AuthService {
       throw new UnauthorizedException('User account is suspended');
     }
 
-    const newAccessToken = this.jwtService.sign(
-      { userId: user._id, username: user.username },
-      { expiresIn: '15m' }
+    const sessionId = existingSessionId ?? tokenDigest(refreshToken);
+    const newAccessToken = this.jwtService.sign({
+      userId,
+      username: user.username,
+      sid: sessionId,
+    });
+    const newRefreshToken = this.signRefreshToken(userId, sessionId);
+    const rotated = await this.sessions.rotate(
+      userId,
+      sessionId,
+      refreshToken,
+      newRefreshToken,
+      legacy
     );
-    const newRefreshToken = this.signRefreshToken(user._id.toString());
-
-    const rotated = await this.tokenModel.updateOne(
-      { userId, refreshToken },
-      { $set: { refreshToken: newRefreshToken, createdAt: new Date() } }
-    );
-    if (!rotated.matchedCount) throw new UnauthorizedException('Invalid refresh token state');
+    if (!rotated) throw new UnauthorizedException('Invalid refresh token state');
 
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };
   }
 
-  private signRefreshToken(userId: string): string {
-    const refreshSecret = this.configService.get('REFRESH_SECRET');
-    return jwt.sign({ userId, jti: randomUUID() }, refreshSecret || '', {
-      expiresIn: '7d',
+  private signRefreshToken(userId: string, sessionId: string): string {
+    const refreshSecret = this.configService.get<string>('REFRESH_SECRET');
+    return jwt.sign({ userId, sid: sessionId, jti: randomUUID() }, refreshSecret, {
+      expiresIn: REFRESH_TOKEN_TTL_SECONDS,
+    });
+  }
+
+  private verifyRefreshToken(token: string) {
+    return jwt.verify(token, this.configService.get<string>('REFRESH_SECRET'), {
+      algorithms: ['HS256'],
     });
   }
 
@@ -296,7 +334,7 @@ export class AuthService {
     }
 
     const user = await this.userModel.findOneAndUpdate(
-      { _id: payload.id, email: payload.email },
+      { _id: userId, email: payload.email, password: validUser.password },
       { password: hashPassword },
       { new: true }
     );
@@ -305,6 +343,7 @@ export class AuthService {
       throw new NotFoundException('User not found during update');
     }
 
+    await this.sessions.endAll(userId);
     return { success: true, message: 'Password updated successfully' };
   }
 
@@ -330,13 +369,12 @@ export class AuthService {
     }
     const hashedNewPassword = await bcrypt.hash(newPassword, 10);
 
-    await this.userModel.findByIdAndUpdate(
-      userId,
-      { $set: { password: hashedNewPassword } },
-      { new: true }
+    const changed = await this.userModel.updateOne(
+      { _id: userId, password: user.password },
+      { $set: { password: hashedNewPassword } }
     );
-
-    await this.tokenModel.deleteMany({ userId: userId });
+    if (!changed.matchedCount) throw new ConflictException('Password changed. Please try again.');
+    await this.sessions.endAll(userId);
 
     return {
       success: true,
