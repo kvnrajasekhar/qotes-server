@@ -38,7 +38,7 @@ const QuoteSchema = new Schema<IQuote>({
   createdAt: { type: Date, default: Date.now },
 });
 
-QuoteSchema.index({ creator: 1, createdAt: -1 });
+QuoteSchema.index({ creator: 1, createdAt: -1, _id: -1 });
 QuoteSchema.index({ createdAt: -1 });
 QuoteSchema.index({ createdAt: -1, _id: -1 });
 QuoteSchema.index({ category: 1, createdAt: -1 });

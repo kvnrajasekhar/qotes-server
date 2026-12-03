@@ -343,7 +343,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 ```typescript
 {
-  text?: string;              // Required for original quotes, 10-500 characters
+  text?: string;              // Originals: 10–500 characters. Requote commentary: 0–500.
   author?: string;            // Optional, default "Anonymous"
   category?: string;          // Optional, pre-defined category
   hashtags?: string[];        // Optional, max 5 hashtags
@@ -352,6 +352,13 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
   parentQuoteId?: string;     // Required if isRequote is true
 }
 ```
+
+Quote text is trimmed before validation. Hashtags accept up to five tags of
+1–24 letters, digits, or underscores, optionally prefixed with `#`. When
+`QUOTE_BLOCKED_TERMS` is configured, quote text rejects matching whole words or
+phrases with `400`. Creating an original quote or changing its text returns
+`409` if it matches, or is at least 85% similar by character trigrams to, one
+of the same creator’s 100 most recent originals.
 
 **Success Response (201)**:
 
@@ -382,6 +389,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 - `400`: Validation errors or missing required fields
 - `401`: Invalid authentication token
 - `404`: Parent quote not found (for requotes)
+- `409`: Original quote is too similar to a recent original by this creator
 
 ### 3.2 Get Quote by ID
 
@@ -436,6 +444,10 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 **Endpoint**: `GET /v1/quote`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
+
+The response returns `data.quotes` and `data.pagination`. Results sort by
+creation time and quote ID, both descending. `total` counts all visible
+quotes before the cursor is applied.
 
 **Request Query Parameters**:
 
@@ -543,6 +555,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 - `401`: Invalid authentication token
 - `403`: Not authorized to update this quote
 - `404`: Quote not found
+- `409`: Updated text is too similar to a recent original by this creator
 
 ### 3.5 Delete Quote
 
@@ -639,6 +652,10 @@ feeds or user requote lists.
 **Endpoint**: `GET /v1/feed/global`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
+
+`GET /feed` is a compatibility alias and shares the same rate limit. Feed
+routes accept an optional `category` query parameter for an exact,
+case-insensitive category match.
 
 **Request Query Parameters**:
 
@@ -1051,6 +1068,11 @@ request's `cursor`. The final page returns `cursor: null`.
 **Authentication**: Bearer JWT  
 **Rate Limit**: 20 requests per minute
 
+`POST /user/follow/:id` is a compatibility alias with the same response and
+rate limit. The endpoint toggles state, so a retry can reverse the first
+request. `followerCount` belongs to the target and `followingCount` belongs
+to the authenticated user.
+
 **Request Parameters**:
 
 - `id`: Target user ID
@@ -1075,7 +1097,6 @@ request's `cursor`. The final page returns `cursor: null`.
 - `400`: Cannot follow yourself
 - `401`: Invalid authentication token
 - `404`: User not found
-- `409`: Already following this user
 
 ### 7.2 Get User Followers
 
@@ -1182,6 +1203,16 @@ always includes all three arrays, defaulting to empty arrays for existing users.
 POST merges by field: each supplied array replaces that array, omitted arrays
 remain unchanged, and an empty array clears that field.
 
+The Global, Following, and Discover feeds apply these choices alongside
+existing `POST /preferences/not-interested` exclusions. Author entries can
+be creator IDs or attributed author names. Matching for categories,
+attributed names, and tags is case-insensitive. Tags can include a leading
+`#`. Clearing a profile field only clears the choices saved by this
+endpoint. Existing item-level exclusions are retained.
+`POST /preferences/not-interested` accepts `type`, `targetId`, and an
+optional `reason`. The canonical types are `QUOTE`, `AUTHOR`, and `TAG`.
+The mobile client’s `user` type is accepted as an alias for `AUTHOR`.
+
 **POST Request Body**:
 
 ```typescript
@@ -1203,9 +1234,9 @@ strings. GET and POST return `data: { categories, hashtags, authors }`.
   "statusCode": 200,
   "message": "Preferences updated successfully",
   "data": {
-    "notInterestedCategories": ["Politics", "Sports"],
-    "notInterestedHashtags": ["news", "politics"],
-    "notInterestedAuthors": []
+    "categories": ["Politics", "Sports"],
+    "hashtags": ["news", "politics"],
+    "authors": []
   }
 }
 ```
@@ -1510,9 +1541,11 @@ except for health probes. Forwarded protocol/IP headers are trusted only from
 TRUST_PROXY addresses. Browser writes from unlisted origins return 403. Refresh
 cookies use HttpOnly, Secure in production, SameSite=Lax, path=/.
 
-Limits per client IP, per handler, per minute: login 5; signup/forgot/reset/
-update-password 3; refresh 10; quote writes 10; reaction toggle 20; follow 20;
-bookmark writes 20. Exceeded limits return 429 in the usual error envelope.
+Limits apply per client IP and per handler. Login allows 5 requests per
+minute, and signup, password recovery, and password updates allow 3 each.
+Refresh, quote writes, profile updates, and profile preferences allow 10.
+Quote and feed reads allow 30. Reaction toggles, follows, and bookmark writes
+allow 20. Exceeding a limit returns 429 in the usual error envelope.
 Counters use shared Redis fixed windows. Replicas serving the same API share
 the Redis connection settings. A limited response includes `Retry-After` and
 `meta.retryAfter`, both in seconds.

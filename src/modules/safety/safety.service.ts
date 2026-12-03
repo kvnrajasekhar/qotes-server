@@ -17,11 +17,7 @@ import { IFollow } from '../../models/follow.model';
 import { IReportStats } from '../../models/reportStats.model';
 import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
 
-export type ReportTarget = (
-  | { targetType: 'user'; targetId: string; reason: string; username?: never }
-  | { targetType: 'quote'; targetId: string; reason: string; username?: never }
-  | { username: string; reason?: string; targetType?: never; targetId?: never }
-) & { details?: string };
+import type { ReportDto } from './safety.dto';
 
 @Injectable()
 export class SafetyService {
@@ -131,7 +127,7 @@ export class SafetyService {
     return { blocked };
   }
 
-  async report(reporterId: string, body: ReportTarget) {
+  async report(reporterId: string, body: ReportDto) {
     const {
       username,
       targetType,

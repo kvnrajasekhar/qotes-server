@@ -31,6 +31,7 @@ import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
+import { PreferencesUpdateDto, ProfileUpdateDto } from './users.dto';
 
 const multerConfig = {
   storage: diskStorage({
@@ -80,7 +81,8 @@ export class UsersController {
   }
 
   @Get(':id/preferences')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   async getPreferences(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const userId = req.user?.userId || req.user?.id;
     if (id !== userId) throw new ForbiddenException('Cannot access another user’s preferences');
@@ -88,11 +90,13 @@ export class UsersController {
   }
 
   @Post(':id/preferences')
-  @UseGuards(JwtAuthGuard)
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   async updatePreferences(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
-    @Body() body: Partial<{ categories: string[]; hashtags: string[]; authors: string[] }>
+    @Body() body: PreferencesUpdateDto
   ) {
     const userId = req.user?.userId || req.user?.id;
     if (id !== userId) throw new ForbiddenException('Cannot modify another user’s preferences');
@@ -108,19 +112,11 @@ export class UsersController {
   }
 
   @Patch('profile/me')
-  @UseGuards(JwtAuthGuard)
-  async updateProfile(
-    @Req() req: AuthenticatedRequest,
-    @Body() body: Partial<{ firstName?: string; lastName?: string; email?: string }>
-  ) {
+  @UseGuards(JwtAuthGuard, ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async updateProfile(@Req() req: AuthenticatedRequest, @Body() body: ProfileUpdateDto) {
     const userId = req.user?.userId || req.user?.id;
-    const { firstName, lastName, email } = body;
-
-    const updatedUserProfile = await this.usersService.updateUserProfile(userId, {
-      firstName,
-      lastName,
-      email,
-    });
+    const updatedUserProfile = await this.usersService.updateUserProfile(userId, body);
 
     return {
       success: true,
@@ -203,7 +199,7 @@ export class UsersController {
     };
   }
 
-  @Post('follow/:id')
+  @Post([':id/follow', 'follow/:id'])
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(200)
@@ -216,7 +212,11 @@ export class UsersController {
       success: true,
       statusCode: HttpStatus.OK,
       message: result.message,
-      data: { followed: result.followed },
+      data: {
+        followed: result.followed,
+        followerCount: result.followerCount,
+        followingCount: result.followingCount,
+      },
     };
   }
 

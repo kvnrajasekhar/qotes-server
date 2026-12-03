@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { isObjectIdOrHexString, Model } from 'mongoose';
+import { ClientSession, isObjectIdOrHexString, Model } from 'mongoose';
 import { SafetyService } from '../safety/safety.service';
 import { QuoteViewerService } from './quote-viewer.service';
 
@@ -13,9 +13,11 @@ import { IQuote } from '../../models/quote.model';
 import { IUser } from '../../models/user.model';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NOTIFICATION_TYPES, REFERENCE_TYPES } from '../notifications/notification.constants';
-import { buildCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
+import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 import { QuoteCacheService } from '../../infrastructure/cache/quote.cache';
 import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
+import type { UpdateQuoteDto } from './quotes.dto';
+import { rejectNearDuplicate, screenQuoteText } from './quote-integrity';
 
 const NOTIFICATIONS_ENABLED = process.env.NOTIFICATIONS_ENABLED === 'true';
 
@@ -52,8 +54,10 @@ export class QuotesService {
     parentQuoteId?: string;
     isHiddenBySystem?: boolean;
   }) {
+    screenQuoteText(text);
     const savedQuote = await this.quoteModel.db.transaction(async session => {
       await this.safety.lockActiveUser(creator, session);
+      if (!isRequote) await this.checkRecentQuotes(text, creator, session);
       if (taggedUsers.length) {
         const blocked = new Set((await this.safety.blockedUserIds(creator, session)).map(String));
         if (taggedUsers.some(id => blocked.has(String(id).toLowerCase()))) {
@@ -175,34 +179,86 @@ export class QuotesService {
     return result;
   }
 
-  async getAllQuotes(viewerId: string) {
+  async getAllQuotes(viewerId: string, cursor?: string, limit = 20) {
+    const page = buildQuoteCursorQuery(cursor);
     const blocked = await this.safety.blockedUserIds(viewerId);
-    const quotes = await this.quoteModel
-      .find({
-        isHiddenBySystem: { $ne: true },
-        creator: { $nin: blocked },
-      })
-      .lean();
-    return this.viewer.serialize(quotes, viewerId);
+    const visible = { isHiddenBySystem: { $ne: true }, creator: { $nin: blocked } };
+    const [quotes, total] = await Promise.all([
+      this.quoteModel
+        .find({ ...visible, ...page })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit + 1)
+        .lean(),
+      this.quoteModel.countDocuments(visible),
+    ]);
+    const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt', '_id']);
+    return {
+      quotes: await this.viewer.serialize(data, viewerId),
+      pagination: { ...pagination, total },
+    };
   }
 
-  async updateQuote(id: string, creator: string, updateData: Partial<Record<string, unknown>>) {
-    const editable = ['text', 'author', 'category', 'hashtags'];
+  async updateQuote(
+    id: string,
+    creator: string,
+    { text, author, category, hashtags }: UpdateQuoteDto
+  ) {
+    if (!isObjectIdOrHexString(id)) throw new BadRequestException('Invalid quote ID');
     const changes = Object.fromEntries(
-      Object.entries(updateData ?? {}).filter(([key]) => editable.includes(key))
+      Object.entries({ text, author, category, hashtags }).filter(
+        ([, value]) => value !== undefined
+      )
     );
-    const updatedQuote = await this.quoteModel.findOneAndUpdate(
-      { _id: id, creator },
-      { $set: changes },
-      { new: true, runValidators: true }
-    );
-    if (updatedQuote) {
-      // Invalidate quote cache
-      this.cacheInvalidation.emitQuoteUpdated(id);
-      // Warm up cache with updated quote
-      await this.quoteCache.warmUpQuoteCache(updatedQuote);
-    }
+    const updatedQuote = await this.quoteModel.db.transaction(async session => {
+      await this.safety.lockActiveUser(creator, session);
+      const quote = await this.quoteModel.findById(id).session(session);
+      if (!quote) throw new NotFoundException('Quote not found');
+      if (String(quote.creator) !== creator) {
+        throw new ForbiddenException('Cannot edit another user’s quote');
+      }
+      if (text !== undefined && text !== quote.text) {
+        if (!quote.isRequote && [...text].length < 10) {
+          const message = 'Quote text must be between 10 and 500 characters';
+          throw new BadRequestException({ message, errors: [{ field: 'text', message }] });
+        }
+        screenQuoteText(text);
+        if (!quote.isRequote) await this.checkRecentQuotes(text, creator, session, id);
+      }
+      if (!Object.keys(changes).length) return quote;
+      return this.quoteModel.findOneAndUpdate(
+        { _id: id, creator },
+        { $set: changes },
+        { new: true, runValidators: true, session }
+      );
+    });
+    if (!updatedQuote) throw new NotFoundException('Quote not found');
+    this.cacheInvalidation.emitQuoteUpdated(id);
+    await this.quoteCache.warmUpQuoteCache(updatedQuote);
     return updatedQuote;
+  }
+
+  private async checkRecentQuotes(
+    text: string,
+    creator: string,
+    session: ClientSession,
+    editedId?: string
+  ) {
+    // shortcut: compare with the 100 most recent originals, add indexed similarity if the policy expands.
+    const recent = await this.quoteModel
+      .find({
+        creator,
+        isRequote: { $ne: true },
+        ...(editedId && { _id: { $ne: editedId } }),
+      })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(100)
+      .select('text')
+      .session(session)
+      .lean();
+    rejectNearDuplicate(
+      text,
+      recent.map(quote => quote.text ?? '')
+    );
   }
 
   async deleteQuote(id: string, creator: string) {
@@ -256,23 +312,22 @@ export class QuotesService {
     cursor?: string | null;
     limit?: number;
   }) {
-    const query = { creator: userId };
+    const query = { creator: userId, ...buildQuoteCursorQuery(cursor) };
 
-    if (cursor) {
-      Object.assign(query, buildCursorQuery(cursor, 'createdAt', -1));
-    }
+    const [quotes, total] = await Promise.all([
+      this.quoteModel
+        .find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit + 1)
+        .lean(),
+      this.quoteModel.countDocuments({ creator: userId }),
+    ]);
 
-    const quotes = await this.quoteModel
-      .find(query)
-      .sort({ createdAt: -1 })
-      .limit(limit + 1)
-      .lean();
-
-    const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt']);
+    const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt', '_id']);
 
     return {
       quotes: await this.viewer.serialize(data, userId),
-      pagination: { cursor: pagination.cursor, hasMore: pagination.hasMore },
+      pagination: { ...pagination, total },
     };
   }
 

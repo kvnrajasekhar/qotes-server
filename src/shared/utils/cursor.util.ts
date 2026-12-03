@@ -1,3 +1,6 @@
+import { BadRequestException } from '@nestjs/common';
+import { isObjectIdOrHexString } from 'mongoose';
+
 /**
  * Cursor Utility for consistent cursor-based pagination
  * Supports single-field and compound cursors with proper encoding/decoding
@@ -90,6 +93,24 @@ export function buildCompoundCursorQuery(
   }
 
   return query;
+}
+
+export function buildQuoteCursorQuery(cursor?: string | null): CursorQuery {
+  if (!cursor) return {};
+  try {
+    const { createdAt, _id, id } = decodeCursor(cursor);
+    if (typeof createdAt !== 'string' || Number.isNaN(Date.parse(createdAt))) {
+      throw new Error('Invalid cursor timestamp');
+    }
+    const quoteId = _id ?? id;
+    if (quoteId === undefined) return { createdAt: { $lt: createdAt } };
+    if (!isObjectIdOrHexString(quoteId)) throw new Error('Invalid cursor quote ID');
+    return {
+      $or: [{ createdAt: { $lt: createdAt } }, { createdAt, _id: { $lt: quoteId } }],
+    };
+  } catch (cause) {
+    throw new BadRequestException('Invalid quote cursor', { cause });
+  }
 }
 
 /**

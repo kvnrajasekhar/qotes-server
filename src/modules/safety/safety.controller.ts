@@ -1,7 +1,8 @@
 import { Body, Controller, Delete, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../../shared/guards/auth.guard';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
-import { SafetyService, ReportTarget } from './safety.service';
+import { SafetyService } from './safety.service';
+import { ReportDto } from './safety.dto';
 
 @Controller('safety')
 @UseGuards(AuthGuard)
@@ -20,7 +21,7 @@ export class SafetyController {
   }
 
   @Post('report')
-  report(@Req() req: AuthenticatedRequest, @Body() body: ReportTarget) {
+  report(@Req() req: AuthenticatedRequest, @Body() body: ReportDto) {
     return this.safety.report(req.user.userId, body);
   }
 }
