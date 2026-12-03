@@ -24,7 +24,7 @@ export class SystemService {
     const kafkaReady = isKafkaConnected();
 
     const readiness = {
-      ready: mongoReady,
+      ready: mongoReady && redisReady,
       service: 'qotes-api',
       dependencies: {
         mongodb: {
@@ -33,7 +33,7 @@ export class SystemService {
           state: mongoose.connection.readyState,
         },
         redis: {
-          required: false,
+          required: true,
           ready: redisReady,
           state: redis.status,
         },

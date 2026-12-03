@@ -133,7 +133,7 @@ All error responses follow this standard envelope format:
 {
   username: string;        // Required, 3-20 characters, alphanumeric
   email: string;          // Required, valid email format
-  password: string;       // Required, 8-72 characters
+  password: string;       // Required, at least 8 characters, max 72 UTF-8 bytes
   firstName?: string;     // Optional, max 50 characters
   lastName?: string;      // Optional, max 50 characters
   bio?: string;           // Optional, max 200 characters
@@ -204,6 +204,10 @@ Set-Cookie: refreshToken=...; HttpOnly; Secure; Max-Age=604800; Path=/
 **Authentication**: Refresh token (httpOnly cookie)  
 **Rate Limit**: 10 requests per minute
 
+Login and refresh issue access tokens valid for 15 minutes. A refresh token
+expires after seven days and is replaced on successful refresh. Each refresh
+token can be used once. A new login replaces the previous Redis-backed session.
+
 **Request Headers**:
 
 ```
@@ -258,6 +262,11 @@ Cookie: refreshToken=...
 Set-Cookie: refreshToken=; HttpOnly; Secure; Max-Age=0; Path=/
 ```
 
+Logout revokes the current session's access and refresh tokens. HTTP and new
+Socket.IO connections reject revoked tokens. Connected sockets recheck
+authentication on incoming events and on a 15-second interval. A repeated
+logout with the revoked bearer token returns `401`.
+
 ### 2.5 Forgot Password
 
 **Endpoint**: `POST /v1/auth/forgot-password`  
@@ -298,7 +307,7 @@ Set-Cookie: refreshToken=; HttpOnly; Secure; Max-Age=0; Path=/
 
 ```typescript
 {
-  newPassword: string; // Required, 8-72 characters
+  newPassword: string; // Required, at least 8 characters, max 72 UTF-8 bytes
   cnfPassword: string; // Required, must match newPassword
 }
 ```
@@ -1467,9 +1476,9 @@ with data containing status='ok' and timestamp. No authentication is required.
 
 GET /ready (alias /system/ready) returns actual HTTP 200 or 503 in the normal
 envelope. Data contains ready, service, dependencies; mongodb, redis and kafka
-include required, ready and state fields. MongoDB is required; Redis and Kafka
-are currently optional for this probe. Monitor queue/cache failures separately.
-A database outage returns success=false, statusCode=503, data.ready=false.
+include required, ready and state fields. MongoDB and Redis are required.
+Kafka is optional. If MongoDB or Redis is unavailable, the endpoint returns
+success=false, statusCode=503, data.ready=false.
 
 ### 9.3 Metrics
 
@@ -1504,7 +1513,9 @@ cookies use HttpOnly, Secure in production, SameSite=Lax, path=/.
 Limits per client IP, per handler, per minute: login 5; signup/forgot/reset/
 update-password 3; refresh 10; quote writes 10; reaction toggle 20; follow 20;
 bookmark writes 20. Exceeded limits return 429 in the usual error envelope.
-Counters are per process; configure shared enforcement before multiple replicas.
+Counters use shared Redis fixed windows. Replicas serving the same API share
+the Redis connection settings. A limited response includes `Retry-After` and
+`meta.retryAfter`, both in seconds.
 
 See [launch evidence and operations runbooks](operations/LAUNCH_READINESS.md)
 for probe results, recovery drills, mail, moderation, monitoring, incident response,

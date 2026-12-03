@@ -29,10 +29,12 @@ if (!rawRedisUrl) {
   throw new Error('REDIS_URL environment variable is required');
 }
 
-// Ensure the protocol is rediss:// for Upstash managed TLS
-const formattedRedisUrl = rawRedisUrl.startsWith('redis://')
-  ? rawRedisUrl.replace('redis://', 'rediss://')
-  : rawRedisUrl;
+// Keep TLS for existing Upstash URLs while allowing local Redis over TCP.
+const redisHost = new URL(rawRedisUrl).hostname;
+const formattedRedisUrl =
+  rawRedisUrl.startsWith('redis://') && redisHost.endsWith('.upstash.io')
+    ? rawRedisUrl.replace('redis://', 'rediss://')
+    : rawRedisUrl;
 
 const isTlsRequired = formattedRedisUrl.startsWith('rediss://');
 

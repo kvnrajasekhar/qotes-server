@@ -10,25 +10,39 @@ import {
   HttpStatus,
   UseInterceptors,
   UnauthorizedException,
+  CallHandler,
+  ExecutionContext,
+  Injectable,
+  NestInterceptor,
 } from '@nestjs/common';
 import { Response } from 'express';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
+import { unlink } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { catchError } from 'rxjs/operators';
 import { AuthService } from './auth.service';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import {
   ClientPlatform,
+  ForgotPasswordDto,
   LoginDto,
   LoginResponseData,
   LogoutDto,
   RefreshResponseData,
   RefreshTokenDto,
+  ResetPasswordDto,
+  ResetPasswordParamsDto,
+  SignupDto,
+  UpdatePasswordDto,
 } from './dto/auth.dto';
 import bcrypt from 'bcryptjs';
+import { getAccessToken } from './strategies/jwt.strategy';
+import { REFRESH_TOKEN_TTL_SECONDS } from './auth-session.store';
 
 // Multer configuration for file uploads
 const multerConfig = {
@@ -39,14 +53,23 @@ const multerConfig = {
       file: Express.Multer.File,
       cb: (error: Error | null, filename: string) => void
     ) => {
-      const randomName = Array(32)
-        .fill(null)
-        .map(() => Math.round(Math.random() * 16).toString(16))
-        .join('');
-      cb(null, `${randomName}${extname(file.originalname)}`);
+      cb(null, `${randomUUID()}${extname(file.originalname)}`);
     },
   }),
 };
+
+@Injectable()
+class CleanupRejectedSignupUpload implements NestInterceptor {
+  intercept(context: ExecutionContext, next: CallHandler) {
+    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    return next.handle().pipe(
+      catchError(async error => {
+        if (request.file?.path) await unlink(request.file.path).catch(() => {});
+        throw error;
+      })
+    );
+  }
+}
 
 @Controller('auth')
 @UseGuards(ThrottlerGuard)
@@ -79,13 +102,19 @@ export class AuthController {
     return undefined;
   }
 
-  private setRefreshTokenCookie(res: Response, refreshToken: string): void {
-    res.cookie('refreshToken', refreshToken, {
+  private refreshCookieOptions() {
+    return {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
+      sameSite: 'lax' as const,
       path: '/',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+    };
+  }
+
+  private setRefreshTokenCookie(res: Response, refreshToken: string): void {
+    res.cookie('refreshToken', refreshToken, {
+      ...this.refreshCookieOptions(),
+      maxAge: REFRESH_TOKEN_TTL_SECONDS * 1000,
     });
   }
 
@@ -123,16 +152,10 @@ export class AuthController {
 
   @Post('signup')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
-  @UseInterceptors(FileInterceptor('avatar', multerConfig))
-  async signup(@Req() req: AuthenticatedRequest) {
-    const { username, email, password, firstName, lastName, bio } = req.body;
+  @UseInterceptors(CleanupRejectedSignupUpload, FileInterceptor('avatar', multerConfig))
+  async signup(@Req() req: AuthenticatedRequest, @Body() body: SignupDto) {
+    const { username, email, password, firstName, lastName, bio } = body;
     const avatarFile = req.file || null;
-
-    const existingUser = await this.authService.findUserByUsernameOrEmail(username);
-
-    if (existingUser) {
-      throw new Error('Username already exists');
-    }
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
@@ -155,6 +178,8 @@ export class AuthController {
   }
 
   @Post('logout')
+  @UseGuards(JwtAuthGuard)
+  @SkipThrottle()
   @HttpCode(HttpStatus.OK)
   async logout(
     @Req() req: AuthenticatedRequest,
@@ -163,11 +188,8 @@ export class AuthController {
   ) {
     const refreshToken = this.extractRefreshToken(req, body?.refreshToken);
 
-    if (refreshToken) {
-      await this.authService.deleteRefreshToken(refreshToken);
-    }
-
-    res.clearCookie('refreshToken');
+    await this.authService.logout(req.user.userId, getAccessToken(req), refreshToken);
+    res.clearCookie('refreshToken', this.refreshCookieOptions());
     return {
       success: true,
       statusCode: HttpStatus.OK,
@@ -211,7 +233,7 @@ export class AuthController {
   @Post('forgot-password')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  async forgotPassword(@Body() body: { email: string }) {
+  async forgotPassword(@Body() body: ForgotPasswordDto) {
     const { email } = body;
     const result = await this.authService.generateResetTokenAndSendEmail(email);
 
@@ -227,9 +249,8 @@ export class AuthController {
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async resetPassword(
-    @Param('userId') userId: string,
-    @Param('token') token: string,
-    @Body() body: { newPassword: string; cnfPassword: string }
+    @Param() { userId, token }: ResetPasswordParamsDto,
+    @Body() body: ResetPasswordDto
   ) {
     const { newPassword, cnfPassword } = body;
     const result = await this.authService.resetPasswordWithToken(
@@ -254,8 +275,7 @@ export class AuthController {
   async updatePassword(
     @Req() req: AuthenticatedRequest,
     @Res() res: Response,
-    @Body()
-    body: { oldPassword: string; newPassword: string; confirmPassword: string }
+    @Body() body: UpdatePasswordDto
   ) {
     const userId = req.user?.userId;
     const { oldPassword, newPassword, confirmPassword } = body;
@@ -267,7 +287,7 @@ export class AuthController {
       confirmPassword
     );
 
-    res.clearCookie('refreshToken');
+    res.clearCookie('refreshToken', this.refreshCookieOptions());
 
     return res.status(HttpStatus.OK).json({
       success: true,

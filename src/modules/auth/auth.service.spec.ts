@@ -1,23 +1,20 @@
 /* global jest, describe, beforeEach, it, expect */
 /// <reference types="jest" />
 
-import { UnauthorizedException } from '@nestjs/common';
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import jwt from 'jsonwebtoken';
 import { AuthService } from './auth.service';
+import { AuthSessionStore, tokenDigest } from './auth-session.store';
 
 describe('AuthService (refresh token rotation)', () => {
   const REFRESH_SECRET = 'test-refresh-secret';
 
   let authService: AuthService;
   let userModel: { findById: jest.Mock; findOne: jest.Mock };
-  let tokenModel: jest.Mock & {
-    deleteMany: jest.Mock;
-    deleteOne: jest.Mock;
-    findOne: jest.Mock;
-    updateOne: jest.Mock;
-  };
+  let tokenModel: { exists: jest.Mock };
+  let sessions: { rotate: jest.Mock; end: jest.Mock };
   let jwtService: { sign: jest.Mock };
   let configService: { get: jest.Mock };
 
@@ -27,16 +24,8 @@ describe('AuthService (refresh token rotation)', () => {
       findOne: jest.fn(),
     };
 
-    const saveMock = jest.fn().mockResolvedValue({});
-    const TokenCtor = jest.fn().mockImplementation(doc => ({
-      ...doc,
-      save: saveMock,
-    })) as unknown as typeof tokenModel;
-    TokenCtor.deleteMany = jest.fn().mockResolvedValue({ deletedCount: 1 });
-    TokenCtor.deleteOne = jest.fn().mockResolvedValue({ deletedCount: 1 });
-    TokenCtor.findOne = jest.fn();
-    TokenCtor.updateOne = jest.fn().mockResolvedValue({ matchedCount: 1 });
-    tokenModel = TokenCtor;
+    tokenModel = { exists: jest.fn().mockResolvedValue({ _id: 'stored-token' }) };
+    sessions = { rotate: jest.fn().mockResolvedValue(true), end: jest.fn() };
 
     jwtService = {
       sign: jest.fn().mockReturnValue('new-access-token'),
@@ -52,7 +41,8 @@ describe('AuthService (refresh token rotation)', () => {
       jwtService as unknown as JwtService,
       configService as unknown as ConfigService,
       {} as never,
-      { send: jest.fn() } as never
+      { send: jest.fn() } as never,
+      sessions as unknown as AuthSessionStore
     );
   });
 
@@ -61,10 +51,6 @@ describe('AuthService (refresh token rotation)', () => {
       expiresIn: '7d',
     });
 
-    tokenModel.findOne.mockResolvedValue({
-      userId: { toString: () => 'user-1' },
-      refreshToken: oldRefreshToken,
-    });
     userModel.findById.mockReturnValue({
       select: jest.fn().mockResolvedValue({
         _id: { toString: () => 'user-1' },
@@ -78,9 +64,9 @@ describe('AuthService (refresh token rotation)', () => {
     expect(result.accessToken).toBe('new-access-token');
     expect(result.refreshToken).toBeDefined();
     expect(result.refreshToken).not.toBe(oldRefreshToken);
-    expect(tokenModel.updateOne).toHaveBeenCalledWith(
-      { userId: 'user-1', refreshToken: oldRefreshToken },
-      { $set: { refreshToken: result.refreshToken, createdAt: expect.any(Date) } }
+    expect(tokenModel.exists).toHaveBeenCalledWith({ userId: 'user-1', refreshToken: oldRefreshToken });
+    expect(sessions.rotate).toHaveBeenCalledWith(
+      'user-1', tokenDigest(oldRefreshToken), oldRefreshToken, result.refreshToken, true
     );
   });
 
@@ -94,30 +80,26 @@ describe('AuthService (refresh token rotation)', () => {
     const token = jwt.sign({ userId: 'user-1', jti: 'jti-1' }, REFRESH_SECRET, {
       expiresIn: '7d',
     });
-    tokenModel.findOne.mockResolvedValue(null);
+    tokenModel.exists.mockResolvedValue(null);
 
     await expect(authService.refreshAccessToken(token)).rejects.toThrow(UnauthorizedException);
   });
 
   it('cannot rotate a refresh token revoked after the initial lookup', async () => {
-    const token = jwt.sign({ userId: 'user-1' }, REFRESH_SECRET);
-    tokenModel.findOne.mockResolvedValue({ userId: 'user-1', refreshToken: token });
+    const token = jwt.sign({ userId: 'user-1', sid: 'session-1' }, REFRESH_SECRET);
     userModel.findById.mockReturnValue({
       select: jest.fn().mockResolvedValue({ _id: 'user-1', username: 'alice' }),
     });
-    tokenModel.updateOne.mockResolvedValue({ matchedCount: 0 });
+    sessions.rotate.mockResolvedValue(false);
 
     await expect(authService.refreshAccessToken(token)).rejects.toThrow(UnauthorizedException);
-    expect(tokenModel).not.toHaveBeenCalled();
+    expect(tokenModel.exists).not.toHaveBeenCalled();
+    expect(sessions.rotate).toHaveBeenCalledWith('user-1', 'session-1', token, expect.any(String), false);
   });
 
   it('throws UnauthorizedException when user is banned', async () => {
     const token = jwt.sign({ userId: 'user-1', jti: 'jti-1' }, REFRESH_SECRET, {
       expiresIn: '7d',
-    });
-    tokenModel.findOne.mockResolvedValue({
-      userId: { toString: () => 'user-1' },
-      refreshToken: token,
     });
     userModel.findById.mockReturnValue({
       select: jest.fn().mockResolvedValue({
@@ -128,5 +110,36 @@ describe('AuthService (refresh token rotation)', () => {
     });
 
     await expect(authService.refreshAccessToken(token)).rejects.toThrow(UnauthorizedException);
+    expect(sessions.rotate).not.toHaveBeenCalled();
+  });
+
+  it('revokes a legacy access token for its remaining lifetime', async () => {
+    const legacyAccess = jwt.sign({ userId: 'user-1' }, 'test', { expiresIn: 60 });
+    await authService.logout('user-1', legacyAccess);
+    expect(sessions.end).toHaveBeenCalledWith('user-1', undefined, legacyAccess, expect.any(Number), undefined);
+    expect(sessions.end.mock.calls[0][3]).toBeGreaterThan(0);
+    expect(sessions.end.mock.calls[0][3]).toBeLessThanOrEqual(60);
+  });
+
+  it('revokes the migrated refresh session when logout uses the old access token', async () => {
+    const access = jwt.sign({ userId: 'user-1' }, 'test', { expiresIn: 60 });
+    const refresh = jwt.sign({ userId: 'user-1', sid: 'migrated-session' }, REFRESH_SECRET);
+    await authService.logout('user-1', access, refresh);
+    expect(sessions.end).toHaveBeenCalledWith(
+      'user-1', undefined, access, expect.any(Number), 'migrated-session'
+    );
+  });
+
+  it('maps a concurrent duplicate email insert to a conflict', async () => {
+    const insert = jest.fn().mockRejectedValue({ code: 11000, keyPattern: { email: 1 } });
+    const User = Object.assign(jest.fn().mockImplementation(() => ({ save: insert })), {
+      findOne: jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
+      }),
+    });
+    authService = new AuthService(User as never, tokenModel as never, jwtService as never,
+      configService as never, {} as never, {} as never, sessions as never);
+    await expect(authService.saveUser('alice', 'alice@example.com', 'hash', '', '', ''))
+      .rejects.toThrow(new ConflictException('Email already exists'));
   });
 });

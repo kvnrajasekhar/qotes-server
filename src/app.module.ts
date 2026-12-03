@@ -3,6 +3,8 @@ import { ConfigModule } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { EventEmitterModule } from '@nestjs/event-emitter';
+import type Redis from 'ioredis';
+import { RedisThrottlerStorage } from './shared/guards/redis-throttler.storage';
 
 // Import feature modules (will be created during migration)
 import { AuthModule } from './modules/auth/auth.module';
@@ -35,12 +37,14 @@ import { QueuesModule } from './shared/queues/queues.module';
       envFilePath: '.env',
     }),
     MongooseModule.forRoot(process.env.MONGO_URI || 'mongodb://localhost:27017/qotes'),
-    ThrottlerModule.forRoot([
-      {
-        ttl: 60000,
-        limit: 100,
-      },
-    ]),
+    ThrottlerModule.forRootAsync({
+      imports: [CacheModule],
+      inject: ['REDIS_CLIENT'],
+      useFactory: (redis: Redis) => ({
+        storage: new RedisThrottlerStorage(redis),
+        throttlers: [{ ttl: 60000, limit: 100 }],
+      }),
+    }),
     EventEmitterModule.forRoot(),
 
     // Infrastructure modules
