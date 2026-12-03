@@ -4,14 +4,26 @@ import { FilterQuery, isObjectIdOrHexString, Model, Types } from 'mongoose';
 
 import type { IQuote } from '../../models/quote.model';
 import type { IFollow } from '../../models/follow.model';
+import type { IUser } from '../../models/user.model';
 import { SafetyService } from '../safety/safety.service';
 import { QuoteViewerService } from '../quotes/quote-viewer.service';
 import type { IUserContentPreference } from '../../models/userContentPreference.model';
-import {
-  buildCompoundCursorQuery,
-  decodeCursor,
-  processPaginatedResults,
-} from '../../shared/utils/cursor.util';
+import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
+
+function exactLabels(values: string[], optionalHash = false) {
+  const names = values.map(value => (optionalHash ? value.trim().replace(/^#/, '') : value.trim()));
+  return [...new Set(names.filter(Boolean))].map(name => {
+    const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`^${optionalHash ? '#?' : ''}${literal}$`, 'i');
+  });
+}
+
+function applyCategory(query: FilterQuery<IQuote>, category?: string) {
+  const name = category?.trim();
+  if (name && name.toLowerCase() !== 'all') {
+    query.category = { ...query.category, $in: exactLabels([name]) };
+  }
+}
 
 @Injectable()
 export class FeedsService {
@@ -20,6 +32,7 @@ export class FeedsService {
     @InjectModel('Follow') private readonly followModel: Model<IFollow>,
     private readonly safety: SafetyService,
     private readonly viewer: QuoteViewerService,
+    @InjectModel('User') private readonly users: Model<IUser>,
     @InjectModel('UserContentPreference')
     private readonly preferenceModel: Model<IUserContentPreference>
   ) {}
@@ -28,42 +41,17 @@ export class FeedsService {
     userId,
     cursor = null,
     limit = 10,
+    category,
   }: {
     userId?: string;
     cursor?: string | null;
     limit?: number;
+    category?: string;
   }) {
-    const query: FilterQuery<IQuote> = { isHiddenBySystem: { $ne: true } };
-
-    if (userId) {
-      const [blockedUserIds, preferences] = await Promise.all([
-        this.safety.blockedUserIds(userId),
-        this.preferenceModel.find({ userId }).lean(),
-      ]);
-
-      const excludedQuoteIds = preferences
-        .filter(p => p.type === 'QUOTE')
-        .map(p => new Types.ObjectId(p.targetId));
-      const excludedAuthors = preferences
-        .filter(p => p.type === 'AUTHOR')
-        .map(p => new Types.ObjectId(p.targetId));
-      const excludedTags = preferences.filter(p => p.type === 'TAG').map(p => p.targetId);
-
-      const finalExcludedCreators = [
-        ...new Set([
-          ...blockedUserIds.map(id => id.toString()),
-          ...excludedAuthors.map(id => id.toString()),
-        ]),
-      ].map(id => new Types.ObjectId(id));
-
-      if (excludedQuoteIds.length) query._id = { $nin: excludedQuoteIds };
-      if (finalExcludedCreators.length) query.creator = { $nin: finalExcludedCreators };
-      if (excludedTags.length) query.hashtags = { $nin: excludedTags };
-    }
-
-    if (cursor) {
-      Object.assign(query, this.cursorQuery(cursor));
-    }
+    const page = buildQuoteCursorQuery(cursor);
+    const filters = userId ? await this.personalFilters(userId) : {};
+    const query = { isHiddenBySystem: { $ne: true }, ...filters, ...page };
+    applyCategory(query, category);
 
     const quotes = await this.quoteModel
       .find(query)
@@ -83,42 +71,33 @@ export class FeedsService {
     userId,
     cursor = null,
     limit = 10,
+    category,
   }: {
     userId: string;
     cursor?: string | null;
     limit?: number;
+    category?: string;
   }) {
     const follows = (await this.followModel
       .find({ follower: userId })
       .select('following')
       .lean()) as Array<Pick<IFollow, 'following'>>;
 
-    let followedUserIds = follows.map(f => f.following);
+    const followedUserIds = follows.map(f => f.following);
+    const page = buildQuoteCursorQuery(cursor);
 
     if (!followedUserIds.length) {
       return { quotes: [], pagination: { cursor: null, hasMore: false } };
     }
 
-    const blockedIds = new Set((await this.safety.blockedUserIds(userId)).map(String));
-    followedUserIds = followedUserIds.filter(id => !blockedIds.has(id.toString()));
-
-    const preferences = await this.preferenceModel.find({ userId }).lean();
-    const excludedQuoteIds = preferences
-      .filter(p => p.type === 'QUOTE')
-      .map(p => new Types.ObjectId(p.targetId));
-    const excludedTags = preferences.filter(p => p.type === 'TAG').map(p => p.targetId);
-
+    const filters = await this.personalFilters(userId);
     const query: FilterQuery<IQuote> = {
-      creator: { $in: followedUserIds },
+      ...filters,
+      ...page,
+      creator: { ...filters.creator, $in: followedUserIds },
       isHiddenBySystem: { $ne: true },
     };
-
-    if (excludedQuoteIds.length) query._id = { $nin: excludedQuoteIds };
-    if (excludedTags.length) query.hashtags = { $nin: excludedTags };
-
-    if (cursor) {
-      Object.assign(query, this.cursorQuery(cursor));
-    }
+    applyCategory(query, category);
 
     const quotes = await this.quoteModel
       .find(query)
@@ -140,11 +119,13 @@ export class FeedsService {
     viewerId = null,
     cursor = null,
     limit = 10,
+    category,
   }: {
     targetUserId: string;
     viewerId?: string | null;
     cursor?: string | null;
     limit?: number;
+    category?: string;
   }) {
     if (!isObjectIdOrHexString(targetUserId)) throw new BadRequestException('Invalid user ID');
     if (viewerId && (await this.safety.isBlocked(viewerId, targetUserId))) {
@@ -156,9 +137,8 @@ export class FeedsService {
       isHiddenBySystem: { $ne: true },
     };
 
-    if (cursor) {
-      Object.assign(query, this.cursorQuery(cursor));
-    }
+    Object.assign(query, buildQuoteCursorQuery(cursor));
+    applyCategory(query, category);
 
     const quotes = await this.quoteModel
       .find(query)
@@ -179,53 +159,33 @@ export class FeedsService {
     userId,
     cursor = null,
     limit = 10,
+    category,
   }: {
     userId?: string;
     cursor?: string | null;
     limit?: number;
+    category?: string;
   }) {
-    const query: FilterQuery<IQuote> = { isHiddenBySystem: { $ne: true } };
+    const query: FilterQuery<IQuote> = {
+      isHiddenBySystem: { $ne: true },
+      ...buildQuoteCursorQuery(cursor),
+    };
 
     if (userId) {
-      // Fetch followed users, blocks, and content preferences in parallel
-      const [follows, blockedUserIds, preferences] = await Promise.all([
+      const [follows, filters] = await Promise.all([
         this.followModel.find({ follower: userId }).select('following').lean() as Promise<
           Array<Pick<IFollow, 'following'>>
         >,
-        this.safety.blockedUserIds(userId),
-        this.preferenceModel.find({ userId }).lean(),
+        this.personalFilters(userId),
       ]);
 
-      const followedUserIds = follows.map(f => f.following.toString());
-
-      const excludedAuthors = preferences
-        .filter(p => p.type === 'AUTHOR')
-        .map(p => p.targetId.toString());
-
-      const excludedQuoteIds = preferences
-        .filter(p => p.type === 'QUOTE')
-        .map(p => new Types.ObjectId(p.targetId));
-
-      const excludedTags = preferences.filter(p => p.type === 'TAG').map(p => p.targetId);
-
-      // Filter out self, followed users, blocked users, and excluded authors
-      const excludedCreators = [
-        ...new Set([
-          userId.toString(),
-          ...followedUserIds,
-          ...blockedUserIds.map(String),
-          ...excludedAuthors,
-        ]),
-      ].map(id => new Types.ObjectId(id));
-
-      query.creator = { $nin: excludedCreators };
-      if (excludedQuoteIds.length) query._id = { $nin: excludedQuoteIds };
-      if (excludedTags.length) query.hashtags = { $nin: excludedTags };
+      Object.assign(query, filters, {
+        creator: {
+          $nin: [userId, ...follows.map(follow => follow.following), ...filters.creator.$nin],
+        },
+      });
     }
-
-    if (cursor) {
-      Object.assign(query, this.cursorQuery(cursor));
-    }
+    applyCategory(query, category);
 
     const quotes = await this.quoteModel
       .find(query)
@@ -242,18 +202,28 @@ export class FeedsService {
     };
   }
 
-  private cursorQuery(cursor: string) {
-    try {
-      const { createdAt, _id } = decodeCursor(cursor);
-      if (typeof createdAt !== 'string' || Number.isNaN(Date.parse(createdAt))) {
-        throw new Error('Invalid cursor timestamp');
-      }
-      // Older global and profile feed cursors contain only a timestamp.
-      if (_id === undefined) return { createdAt: { $lt: createdAt } };
-      if (!isObjectIdOrHexString(_id)) throw new Error('Invalid cursor quote ID');
-      return buildCompoundCursorQuery(cursor, ['createdAt', '_id'], [-1, -1]);
-    } catch (cause) {
-      throw new BadRequestException('Invalid feed cursor', { cause });
-    }
+  private async personalFilters(userId: string) {
+    const [blocked, signals, user] = await Promise.all([
+      this.safety.blockedUserIds(userId),
+      this.preferenceModel.find({ userId }).lean(),
+      this.users.findById(userId).select('preferences').lean(),
+    ]);
+    const profile = user?.preferences;
+    const targets = (type: IUserContentPreference['type']) =>
+      signals.filter(signal => signal.type === type).map(signal => signal.targetId);
+    const authors = (profile?.authors ?? []).map(author => author.trim());
+    const authorIds = [...authors, ...targets('AUTHOR')].filter(isObjectIdOrHexString);
+    const namedAuthors = exactLabels(authors.filter(author => !isObjectIdOrHexString(author)));
+    const quoteIds = targets('QUOTE').filter(isObjectIdOrHexString);
+    const hashtags = exactLabels([...(profile?.hashtags ?? []), ...targets('TAG')], true);
+    const categories = exactLabels(profile?.categories ?? []);
+
+    return {
+      creator: { $nin: [...blocked, ...authorIds] },
+      ...(quoteIds.length && { _id: { $nin: quoteIds } }),
+      ...(hashtags.length && { hashtags: { $nin: hashtags } }),
+      ...(categories.length && { category: { $nin: categories } }),
+      ...(namedAuthors.length && { author: { $nin: namedAuthors } }),
+    };
   }
 }

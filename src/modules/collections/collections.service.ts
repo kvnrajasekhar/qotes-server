@@ -71,11 +71,7 @@ export class CollectionsService {
     };
   }
 
-  async getItems(owner: string, id: string, cursor?: string, rawLimit?: string) {
-    const limit = rawLimit === undefined ? 20 : Number(rawLimit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-      throw new BadRequestException('Limit must be an integer between 1 and 100');
-    }
+  async getItems(owner: string, id: string, cursor?: string, limit = 20) {
     const match: PipelineStage.Match['$match'] = {};
     if (cursor !== undefined) {
       try {

@@ -1,6 +1,5 @@
 import {
   Controller,
-  BadRequestException,
   NotFoundException,
   UseInterceptors,
   Get,
@@ -18,6 +17,8 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import { AuthGuard } from '../../shared/guards/auth.guard';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
+import { CursorPageDto } from '../../shared/validation/cursor-page.dto';
+import { CreateQuoteDto, UpdateQuoteDto } from './quotes.dto';
 
 @Controller('quote')
 @UseInterceptors(ResponseInterceptor)
@@ -27,7 +28,7 @@ export class QuotesController {
 
   @Post()
   @Throttle({ default: { limit: 10, ttl: 60000 } })
-  async createQuote(@Request() req: AuthenticatedRequest, @Body() body: Record<string, unknown>) {
+  async createQuote(@Request() req: AuthenticatedRequest, @Body() body: CreateQuoteDto) {
     const {
       text,
       author,
@@ -36,27 +37,7 @@ export class QuotesController {
       taggedUsers = [],
       isRequote = false,
       parentQuoteId = null,
-    } = (body ?? {}) as {
-      text?: string;
-      author?: string;
-      category?: string;
-      hashtags?: string[];
-      taggedUsers?: string[];
-      isRequote?: boolean;
-      parentQuoteId?: string | null;
-    };
-
-    if (!isRequote && (typeof text !== 'string' || !text.trim())) {
-      throw new BadRequestException('Quote text is required');
-    }
-
-    if (typeof isRequote !== 'boolean')
-      throw new BadRequestException('isRequote must be a boolean');
-    if (isRequote && !parentQuoteId) {
-      throw new BadRequestException('Parent quote ID is required for requote');
-    }
-
-    if (!Array.isArray(taggedUsers)) throw new BadRequestException('taggedUsers must be an array');
+    } = body;
 
     const newQuote = await this.quotesService.createQuote({
       text: text || '',
@@ -78,19 +59,19 @@ export class QuotesController {
   }
 
   @Get('me')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   async getQuotesByUser(
     @Request() req: AuthenticatedRequest,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string
+    @Query() { cursor, limit }: CursorPageDto
   ) {
     const userId = req.user.id;
     const userQuotes = await this.quotesService.getQuotesByUser({
       userId,
       cursor: cursor || null,
-      limit: limit ? Number.parseInt(limit, 10) : 20,
+      limit,
     });
     if (!userQuotes) {
-      throw new Error('No quotes found for this user');
+      throw new NotFoundException('No quotes found for this user');
     }
     return {
       success: true,
@@ -101,6 +82,7 @@ export class QuotesController {
   }
 
   @Get(':id')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   async getQuoteById(@Param('id') quoteId: string, @Request() req: AuthenticatedRequest) {
     const quote = await this.quotesService.getQuoteById(quoteId, req.user.userId);
     if (!quote) {
@@ -115,8 +97,12 @@ export class QuotesController {
   }
 
   @Get()
-  async getAllQuotes(@Request() req: AuthenticatedRequest) {
-    const quotes = await this.quotesService.getAllQuotes(req.user.userId);
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async getAllQuotes(
+    @Request() req: AuthenticatedRequest,
+    @Query() { cursor, limit }: CursorPageDto
+  ) {
+    const quotes = await this.quotesService.getAllQuotes(req.user.userId, cursor, limit);
     return {
       success: true,
       statusCode: 200,
@@ -130,12 +116,9 @@ export class QuotesController {
   async updateQuote(
     @Request() req: AuthenticatedRequest,
     @Param('id') quoteId: string,
-    @Body() updateData: Partial<Record<string, unknown>>
+    @Body() updateData: UpdateQuoteDto
   ) {
     const updatedQuote = await this.quotesService.updateQuote(quoteId, req.user.userId, updateData);
-    if (!updatedQuote) {
-      throw new NotFoundException('Quote not found or update failed');
-    }
     return {
       success: true,
       statusCode: 200,

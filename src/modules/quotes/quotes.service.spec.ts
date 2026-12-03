@@ -1,6 +1,8 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import { Types } from 'mongoose';
 import { QuotesService } from './quotes.service';
+import { buildQuoteCursorQuery, decodeCursor, encodeCursor } from '../../shared/utils/cursor.util';
+import { rejectNearDuplicate, screenQuoteText } from './quote-integrity';
 
 jest.mock('../../infrastructure/cache/cache-invalidation.service', () => ({ CacheInvalidationService: class {} }));
 jest.mock('../../shared/utils/redis.utils', () => ({ redis: {}, RedisKeys: {}, CacheTTL: {} }));
@@ -15,14 +17,25 @@ function setup() {
     db: { transaction: jest.fn(async (fn: (session: object) => Promise<unknown>) => fn(session)) },
     create: jest.fn(async (..._args: unknown[]) => [quote]),
     findById: jest.fn(async (..._args: unknown[]) => quote),
-    find: jest.fn(() => ({ select: () => ({ session: () => ({ lean: async () => [] }) }) })),
+    find: jest.fn((..._args: unknown[]) => {
+      const query = {
+        sort: () => query,
+        limit: () => query,
+        select: () => query,
+        session: () => query,
+        lean: async (): Promise<unknown[]> => [],
+      };
+      return query;
+    }),
+    countDocuments: jest.fn(async (..._args: unknown[]) => 0),
     deleteOne: jest.fn(async (..._args: unknown[]) => ({ deletedCount: 1 })),
   };
   const users = { updateOne: jest.fn(async (..._args: unknown[]) => ({ matchedCount: 1 })) };
   const cache = { warmUpQuoteCache: jest.fn() };
   const invalidation = { emitQuoteCreated: jest.fn(), emitQuoteDeleted: jest.fn() };
-  const safety = { lockActiveUser: jest.fn() };
-  const service = new QuotesService(quotes as never, users as never, {} as never, cache as never, invalidation as never, safety as never, {} as never);
+  const safety = { lockActiveUser: jest.fn(), blockedUserIds: async () => [] };
+  const viewer = { serialize: async (rows: unknown[]) => rows };
+  const service = new QuotesService(quotes as never, users as never, {} as never, cache as never, invalidation as never, safety as never, viewer as never);
   return { service, quotes, users, invalidation, session };
 }
 
@@ -60,5 +73,48 @@ describe('quote profile counter', () => {
     await expect(service.deleteQuote(id, new Types.ObjectId().toString())).rejects.toThrow('Cannot delete');
     expect(quotes.deleteOne).not.toHaveBeenCalled();
     expect(users.updateOne).not.toHaveBeenCalled();
+  });
+});
+
+describe('quote API integrity and pagination', () => {
+  it('returns an ID tie-breaker from the last returned quote and accepts legacy cursors', async () => {
+    const { service, quotes } = setup();
+    const createdAt = new Date('2026-01-01T00:00:00Z');
+    const secondId = new Types.ObjectId().toString();
+    quotes.find.mockImplementationOnce(() => {
+      const query = { sort: () => query, limit: () => query, select: () => query,
+        session: () => query, lean: async () => [{ _id: id, createdAt }, { _id: secondId, createdAt }] };
+      return query;
+    });
+    quotes.countDocuments.mockResolvedValue(2);
+    const result = await service.getAllQuotes(creator, undefined, 1);
+    const cursor = result.pagination.cursor!;
+    expect(decodeCursor(cursor)).toEqual({ createdAt: createdAt.toISOString(), _id: id });
+    await service.getAllQuotes(creator, cursor, 1);
+    expect(quotes.find.mock.calls[1][0]).toMatchObject({
+      $or: [{ createdAt: { $lt: createdAt.toISOString() } }, { createdAt: createdAt.toISOString(), _id: { $lt: id } }],
+    });
+    expect(result.pagination).toMatchObject({ total: 2, hasMore: true });
+    expect(buildQuoteCursorQuery(encodeCursor({ createdAt }))).toEqual({ createdAt: { $lt: createdAt.toISOString() } });
+    await expect(service.getAllQuotes(creator, 'invalid')).rejects.toThrow('Invalid quote cursor');
+  });
+
+  it('screens configured whole phrases without rejecting longer words', () => {
+    const prior = process.env.QUOTE_BLOCKED_TERMS;
+    process.env.QUOTE_BLOCKED_TERMS = 'bad word';
+    try {
+      expect(() => screenQuoteText('That contains a BAD—WORD.')).toThrow('blocked word or phrase');
+      expect(() => screenQuoteText('That contains a bad wordsmith.')).not.toThrow();
+    } finally {
+      if (prior === undefined) delete process.env.QUOTE_BLOCKED_TERMS;
+      else process.env.QUOTE_BLOCKED_TERMS = prior;
+    }
+  });
+
+  it('rejects similar originals and allows distinct quotes', () => {
+    const previous = 'Small, consistent actions can change the course of an ordinary day';
+    expect(() => rejectNearDuplicate('Small consistent actions can change the course of an ordinary day.', [previous])).toThrow('too similar');
+    expect(() => rejectNearDuplicate('Small consistent actions can change the course of an ordinary week.', [previous])).toThrow('too similar');
+    expect(() => rejectNearDuplicate('Patience is a practice that grows slowly.', [previous])).not.toThrow();
   });
 });

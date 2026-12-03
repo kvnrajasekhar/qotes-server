@@ -3,6 +3,7 @@ import { PreferencesService } from './preferences.service';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import { AuthGuard } from '../../shared/guards/auth.guard';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
+import { NotInterestedDto } from './preferences.dto';
 
 @Controller('preferences')
 @UseInterceptors(ResponseInterceptor)
@@ -11,10 +12,7 @@ export class PreferencesController {
   constructor(private preferencesService: PreferencesService) {}
 
   @Post('not-interested')
-  async saveNotInterested(
-    @Request() req: AuthenticatedRequest,
-    @Body() body: { type: string; targetId: string; reason?: string }
-  ) {
+  async saveNotInterested(@Request() req: AuthenticatedRequest, @Body() body: NotInterestedDto) {
     const { type, targetId, reason } = body;
     const userId = req.user?.id;
 

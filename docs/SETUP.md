@@ -296,6 +296,11 @@ and expire within seven days of their original issue date.
 If reverting to the legacy session implementation, rotate both JWT secrets
 and require clients to sign in again so old MongoDB tokens cannot reactivate.
 
+Set `QUOTE_BLOCKED_TERMS` to a comma-separated list of reviewed words and
+phrases. Screening matches whole words or phrases after Unicode normalization,
+ignoring case and punctuation. An empty list leaves phrase screening disabled.
+Recent-original duplicate checks operate independently of this setting.
+
 ### 3.2 Frontend Environment (.env.example)
 
 Create `.env` file in `qotes-app/` directory:

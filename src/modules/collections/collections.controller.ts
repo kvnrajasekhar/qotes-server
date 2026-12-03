@@ -3,6 +3,13 @@ import { AuthGuard } from '../../shared/guards/auth.guard';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
 import { CollectionsService } from './collections.service';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { IsMongoId } from 'class-validator';
+import { CursorPageDto } from '../../shared/validation/cursor-page.dto';
+
+class AddCollectionItemDto {
+  @IsMongoId()
+  quoteId: string;
+}
 
 @Controller('collections')
 @UseGuards(AuthGuard, ThrottlerGuard)
@@ -18,8 +25,7 @@ export class CollectionsController {
   getItems(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string
+    @Query() { cursor, limit }: CursorPageDto
   ) {
     return this.collections.getItems(req.user.userId, id, cursor, limit);
   }
@@ -29,7 +35,7 @@ export class CollectionsController {
   addItem(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
-    @Body() body: { quoteId: string }
+    @Body() body: AddCollectionItemDto
   ) {
     return this.collections.addItem(req.user.userId, id, body?.quoteId);
   }

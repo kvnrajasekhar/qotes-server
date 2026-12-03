@@ -12,6 +12,7 @@ import { QuotesService } from './modules/quotes/quotes.service';
 import { CollectionsService } from './modules/collections/collections.service';
 import { UsersService } from './modules/users/users.service';
 import { ReactionsService } from './modules/reactions/reactions.service';
+import { FeedsService } from './modules/feeds/feeds.service';
 import { createApiValidationPipe } from './shared/validation/api-validation.pipe';
 import { HttpExceptionFilter } from './shared/filters/http-exception.filter';
 import { redis } from './shared/utils/redis.utils';
@@ -73,6 +74,10 @@ describe('AppModule route wiring', () => {
       'DELETE /user/profile/me',
       'GET /user/u/:username',
       'GET /feed/discover',
+      'GET /feed/global',
+      'GET /feed',
+      'POST /user/:id/follow',
+      'POST /user/follow/:id',
       'GET /quote/:id',
       'POST /reaction/:quoteId/toggle',
     ]));
@@ -112,13 +117,16 @@ describe('AppModule route wiring', () => {
       expect(await metrics.text()).toContain('# HELP qotes_http_requests_total');
       for (const [path, limit, body] of [
         ['/auth/login', 5, { identifier: 'test', password: 'test' }],
-        ['/quote', 10, { text: 'A quote' }],
-        ['/collections/default/items', 20, { quoteId: 'quote' }],
+        ['/quote', 10, { text: 'A valid sample quote' }],
+        ['/collections/default/items', 20, { quoteId: '507f1f77bcf86cd799439011' }],
         ['/user/follow/target', 20, {}],
         ['/reaction/quote/toggle', 20, { type: 'clap' }],
       ] as const) {
         for (let attempt = 0; attempt <= limit; attempt++) {
-          const response = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'test-intent' }, body: JSON.stringify(body) });
+          const route = path === '/user/follow/target' && attempt % 2 === 0
+            ? '/user/target/follow'
+            : path;
+          const response = await fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'test-intent' }, body: JSON.stringify(body) });
           if (attempt === limit) {
             expect(response.status).toBe(429);
             expect(response.headers.get('Retry-After')).toBe('60');
@@ -133,6 +141,53 @@ describe('AppModule route wiring', () => {
       spies.forEach(spy => spy.mockRestore());
     }
   }, 30000);
+
+  it('validates feed and quote inputs while accepting canonical and legacy client requests', async () => {
+    const userId = '507f1f77bcf86cd799439011';
+    const auth = jest.spyOn(JwtAuthGuard.prototype, 'canActivate').mockImplementation(async (context: any) => {
+      context.switchToHttp().getRequest().user = { id: userId, userId };
+      return true;
+    });
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    const page = { quotes: [], pagination: { cursor: null, hasMore: false } };
+    const feeds = jest.spyOn(app.get(FeedsService), 'getGlobalFeed').mockResolvedValue(page);
+    const quoteService = app.get(QuotesService);
+    const create = jest.spyOn(quoteService, 'createQuote').mockResolvedValue({} as never);
+    const quotes = jest.spyOn(quoteService, 'getAllQuotes').mockResolvedValue({
+      ...page, pagination: { ...page.pagination, total: 0 },
+    });
+    const profile = jest.spyOn(app.get(UsersService), 'updateUserProfile').mockResolvedValue({} as never);
+    const preference = jest.spyOn(app.get(UsersService), 'updatePreferences').mockResolvedValue({
+      categories: [], hashtags: [], authors: [],
+    });
+    const base = await app.getUrl();
+    const write = (path: string, body: unknown, method = 'POST') => fetch(base + path, {
+      method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
+    });
+    try {
+      for (const path of ['/feed', '/feed/global']) {
+        expect((await fetch(base + path + '?limit=50&category=Wisdom')).status).toBe(200);
+      }
+      expect(feeds).toHaveBeenCalledWith(expect.objectContaining({ limit: 50, category: 'Wisdom' }));
+      for (const limit of ['51', '0', '1.5']) {
+        expect((await fetch(base + '/feed/global?limit=' + limit)).status).toBe(400);
+      }
+      expect((await fetch(base + '/quote?limit=100&cursor=next')).status).toBe(200);
+      expect(quotes).toHaveBeenCalledWith(userId, 'next', 100);
+      expect((await write('/quote', { text: 'too short' })).status).toBe(400);
+      expect((await write('/quote', { text: 'a'.repeat(501) })).status).toBe(400);
+      expect((await write('/quote', { text: 'Original quote text', hashtags: ['a', 'b', 'c', 'd', 'e', 'f'] })).status).toBe(400);
+      expect((await write('/quote', { isRequote: true, parentQuoteId: userId, text: 'Yes' })).status).toBe(201);
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ text: 'Yes', isRequote: true }));
+      expect((await write('/user/profile/me', { bio: 'Updated bio', email: 'new@example.com' }, 'PATCH')).status).toBe(200);
+      expect(profile).toHaveBeenCalledWith(userId, expect.objectContaining({ bio: 'Updated bio', email: 'new@example.com' }));
+      expect((await write('/user/' + userId + '/preferences', { hashtags: [] })).status).toBe(200);
+      expect(preference).toHaveBeenCalledWith(userId, expect.objectContaining({ hashtags: [] }));
+      expect((await write('/safety/report', { targetType: 'quote', targetId: 'invalid' })).status).toBe(400);
+    } finally {
+      [auth, feeds, create, quotes, profile, preference].forEach(spy => spy.mockRestore());
+    }
+  });
 
   it('requires a bearer token for logout and formats signup validation and unexpected errors', async () => {
     jest.mocked(redis.eval).mockResolvedValue([1, 60000]);

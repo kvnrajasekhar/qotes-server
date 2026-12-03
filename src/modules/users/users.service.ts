@@ -18,6 +18,15 @@ import { buildCursorQuery, processPaginatedResults } from '../../shared/utils/cu
 import { CloudinaryService } from '../../infrastructure/media/cloudinary.service';
 import { UserCacheService } from '../../infrastructure/cache/user.cache';
 import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
+import type { PreferencesUpdateDto, ProfileUpdateDto } from './users.dto';
+
+function preferenceArrays(preferences?: IUser['preferences']) {
+  return {
+    categories: preferences?.categories ?? [],
+    hashtags: preferences?.hashtags ?? [],
+    authors: preferences?.authors ?? [],
+  };
+}
 
 @Injectable()
 export class UsersService {
@@ -43,22 +52,11 @@ export class UsersService {
   async getPreferences(userId: string) {
     const user = await this.userModel.findById(userId).select('preferences').lean();
     if (!user) throw new NotFoundException('User not found');
-    return user.preferences ?? { categories: [], hashtags: [], authors: [] };
+    return preferenceArrays(user.preferences);
   }
 
-  async updatePreferences(
-    userId: string,
-    input: Partial<{ categories: string[]; hashtags: string[]; authors: string[] }>
-  ) {
+  async updatePreferences(userId: string, input: PreferencesUpdateDto) {
     const fields = ['categories', 'hashtags', 'authors'] as const;
-    for (const field of fields) {
-      if (
-        input[field] !== undefined &&
-        (!Array.isArray(input[field]) || input[field]!.some(value => typeof value !== 'string'))
-      ) {
-        throw new BadRequestException(`${field} must be an array of strings`);
-      }
-    }
     if (!fields.some(field => input[field] !== undefined)) {
       throw new BadRequestException('At least one preference array is required');
     }
@@ -72,7 +70,7 @@ export class UsersService {
       .select('preferences')
       .lean();
     if (!user) throw new NotFoundException('User not found');
-    return user.preferences;
+    return preferenceArrays(user.preferences);
   }
 
   async getUserByUsername(username: string, viewerId?: string) {
@@ -116,37 +114,24 @@ export class UsersService {
     return stats;
   }
 
-  async updateUserProfile(userId: string, updateData: Record<string, unknown>) {
-    const allowedUpdates = ['firstName', 'lastName', 'bio', 'avatarUrl'];
-
-    const filteredData: Record<string, unknown> = {};
-    Object.keys(updateData).forEach(key => {
-      if (allowedUpdates.includes(key)) {
-        filteredData[key] = updateData[key];
-      }
-    });
-
-    if (updateData.username) {
-      const existing = await this.userModel.findOne({
-        username: updateData.username,
-      });
-      if (existing && existing._id.toString() !== userId) {
-        throw new ConflictException('Username already taken');
-      }
-      filteredData.username = updateData.username;
-    }
-
+  async updateUserProfile(userId: string, { firstName, lastName, bio, email }: ProfileUpdateDto) {
     const updatedUser = await this.userModel
       .findByIdAndUpdate(
         userId,
-        { $set: filteredData },
+        { $set: { firstName, lastName, bio, email } },
         {
           new: true,
           runValidators: true,
           select: '-password',
         }
       )
-      .lean();
+      .lean()
+      .catch(error => {
+        if (error?.code === 11000 && error?.keyPattern?.email) {
+          throw new ConflictException('Email already in use');
+        }
+        throw error;
+      });
 
     if (!updatedUser) {
       throw new NotFoundException('User not found');
@@ -276,7 +261,7 @@ export class UsersService {
     targetId = targetId.toLowerCase();
     if (followerId === targetId) throw new BadRequestException('You cannot follow yourself.');
 
-    const followed = await this.followModel.db.transaction(async session => {
+    const result = await this.followModel.db.transaction(async session => {
       await this.safety.lockActiveUser(followerId, session);
       await this.safety.assertCanInteract(followerId, targetId, session);
       if (!(await this.userModel.exists({ _id: targetId }).session(session))) {
@@ -286,21 +271,32 @@ export class UsersService {
       const existing = await this.followModel.deleteOne(filter, { session });
       if (!existing.deletedCount) await this.followModel.create([filter], { session });
       const delta = existing.deletedCount ? -1 : 1;
-      await this.userModel.updateOne(
-        { _id: followerId },
-        { $inc: { 'stats.followingCount': delta } },
-        { session }
-      );
-      await this.userModel.updateOne(
-        { _id: targetId },
-        { $inc: { 'stats.followerCount': delta } },
-        { session }
-      );
-      return delta === 1;
+      const follower = await this.userModel
+        .findOneAndUpdate(
+          { _id: followerId },
+          { $inc: { 'stats.followingCount': delta } },
+          { session, new: true, projection: { 'stats.followingCount': 1 } }
+        )
+        .lean();
+      const target = await this.userModel
+        .findOneAndUpdate(
+          { _id: targetId },
+          { $inc: { 'stats.followerCount': delta } },
+          { session, new: true, projection: { 'stats.followerCount': 1 } }
+        )
+        .lean();
+      return {
+        followed: delta === 1,
+        followerCount: target.stats.followerCount,
+        followingCount: follower.stats.followingCount,
+      };
     });
 
     this.cacheInvalidation.emitFollowToggled(followerId, targetId);
-    return { followed, message: followed ? 'Followed successfully' : 'Unfollowed successfully' };
+    return {
+      ...result,
+      message: result.followed ? 'Followed successfully' : 'Unfollowed successfully',
+    };
   }
 
   async getUserRequotes({

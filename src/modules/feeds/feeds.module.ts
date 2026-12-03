@@ -8,6 +8,7 @@ import { FeedsController } from './feeds.controller';
 import { FeedsService } from './feeds.service';
 import { QuoteSchema } from '../../models/quote.model';
 import { FollowSchema } from '../../models/follow.model';
+import { UserSchema } from '../../models/user.model';
 import { userContentPreferenceSchema } from '../../models/userContentPreference.model';
 import { CacheModule } from '../../infrastructure/cache/cache.module';
 
@@ -19,6 +20,7 @@ import { CacheModule } from '../../infrastructure/cache/cache.module';
     MongooseModule.forFeature([
       { name: 'Quote', schema: QuoteSchema },
       { name: 'Follow', schema: FollowSchema },
+      { name: 'User', schema: UserSchema },
       { name: 'UserContentPreference', schema: userContentPreferenceSchema },
     ]),
     CacheModule,
