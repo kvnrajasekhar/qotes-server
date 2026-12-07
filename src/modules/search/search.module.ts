@@ -5,15 +5,19 @@ import { SearchController } from './search.controller';
 import { SearchService } from './search.service';
 import Quote, { QuoteSchema } from '../../models/quote.model';
 import User, { UserSchema } from '../../models/user.model';
-import { CacheModule } from '../../infrastructure/cache/cache.module';
+import { AuthModule } from '../auth/auth.module';
+import { SafetyModule } from '../safety/safety.module';
+import { QuoteViewerModule } from '../quotes/quote-viewer.module';
 
 @Module({
   imports: [
+    AuthModule,
+    SafetyModule,
+    QuoteViewerModule,
     MongooseModule.forFeature([
       { name: Quote.modelName, schema: QuoteSchema },
       { name: User.modelName, schema: UserSchema },
     ]),
-    CacheModule,
   ],
   controllers: [SearchController],
   providers: [SearchService],

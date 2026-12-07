@@ -1,228 +1,167 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
-import mongoose from 'mongoose';
-
-import User, { IUser } from '../../models/user.model';
-import Quote, { IQuote } from '../../models/quote.model';
+import { Model, PipelineStage, Types, isObjectIdOrHexString } from 'mongoose';
+import { createHash } from 'crypto';
+import { IUser } from '../../models/user.model';
+import { IQuote } from '../../models/quote.model';
+import { SafetyService } from '../safety/safety.service';
+import { QuoteViewerService } from '../quotes/quote-viewer.service';
 import {
   decodeCursor,
-  buildCursorQuery,
+  encodeCursor,
   processPaginatedResults,
 } from '../../shared/utils/cursor.util';
-import { SearchCacheService } from '../../infrastructure/cache/search.cache';
-import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
+import { SearchDto } from './search.dto';
+
+export function literalSearch(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function searchCursor(cursor: string | undefined, scope: string, type: SearchDto['type']) {
+  if (!cursor) return {};
+  try {
+    const row = decodeCursor(cursor);
+    if (row.scope !== scope || !Number.isFinite(row.score)) throw new Error();
+    if (type === 'hashtags') {
+      if (typeof row._id !== 'string' || row._id.length > 100) throw new Error();
+    } else if (!isObjectIdOrHexString(row._id)) throw new Error();
+    const id = type === 'hashtags' ? row._id : new Types.ObjectId(String(row._id));
+    return { $or: [{ score: { $lt: row.score } }, { score: row.score, _id: { $gt: id } }] };
+  } catch {
+    throw new BadRequestException('Invalid search cursor');
+  }
+}
 
 @Injectable()
 export class SearchService {
   constructor(
-    @InjectModel(User.modelName) private userModel: Model<IUser>,
-    @InjectModel(Quote.modelName) private quoteModel: Model<IQuote>,
-    private readonly searchCache: SearchCacheService,
-    private readonly cacheInvalidation: CacheInvalidationService
+    @InjectModel('User') private readonly users: Model<IUser>,
+    @InjectModel('Quote') private readonly quotes: Model<IQuote>,
+    private readonly safety: SafetyService,
+    private readonly viewer: QuoteViewerService
   ) {}
 
-  async searchUsers({
-    query,
-    cursor = null,
-    limit = 20,
-  }: {
-    query: string;
-    cursor?: string | null;
-    limit?: number;
-  }) {
-    if (!query || !query.trim()) {
-      return {
-        users: [],
-        pagination: { cursor: null, hasMore: false },
-      };
-    }
-
-    // Use cache for user search results
-    const search = async () => {
-      const escaped = query.replace(/[*+?^${}()|[\]\\]/g, '\\$&');
-      const exactRegex = new RegExp(`^${escaped}$`, 'i');
-      const prefixRegex = new RegExp(`^${escaped}`, 'i');
-      const containsRegex = new RegExp(escaped, 'i');
-
-      const pipeline: mongoose.PipelineStage[] = [
+  async search({ q, type = 'quotes', cursor, limit = 20 }: SearchDto, viewerId?: string) {
+    const scope = createHash('sha256')
+      .update(JSON.stringify([q, type, viewerId ?? '']))
+      .digest('hex');
+    const after = searchCursor(cursor, scope, type);
+    const blocked = viewerId ? await this.safety.blockedUserIds(viewerId) : [];
+    const hashtagQuery = type === 'quotes' && q.startsWith('#');
+    const term = type === 'hashtags' || hashtagQuery ? q.replace(/^#/, '') : q;
+    if (!term) throw new BadRequestException('Enter a hashtag to search');
+    const escaped = literalSearch(term);
+    const contains = new RegExp(escaped, 'i');
+    const prefix = new RegExp('^' + escaped, 'i');
+    const exact = new RegExp('^' + escaped + '$', 'i');
+    const quoteMatch = hashtagQuery
+      ? { hashtags: new RegExp('^#?' + escaped + '$', 'i') }
+      : { $or: [{ text: contains }, { author: contains }, { hashtags: contains }] };
+    const pipeline: PipelineStage[] = [];
+    if (type === 'users') {
+      pipeline.push(
         {
           $match: {
-            $or: [
-              { username: containsRegex },
-              { firstName: containsRegex },
-              { lastName: containsRegex },
-            ],
+            _id: { $nin: blocked },
+            isBanned: { $ne: true },
+            $or: [{ username: contains }, { firstName: contains }, { lastName: contains }],
           },
         },
         {
-          $addFields: {
+          $set: {
             score: {
               $add: [
                 {
-                  $cond: [{ $regexMatch: { input: '$username', regex: exactRegex } }, 100, 0],
-                },
-                {
-                  $cond: [{ $regexMatch: { input: '$username', regex: prefixRegex } }, 60, 0],
-                },
-                {
-                  $cond: [{ $regexMatch: { input: '$firstName', regex: prefixRegex } }, 40, 0],
-                },
-                {
-                  $cond: [{ $regexMatch: { input: '$lastName', regex: prefixRegex } }, 40, 0],
-                },
-                {
-                  $cond: [{ $regexMatch: { input: '$username', regex: containsRegex } }, 20, 0],
-                },
-                {
                   $cond: [
-                    {
-                      $regexMatch: { input: '$firstName', regex: containsRegex },
-                    },
-                    10,
+                    { $regexMatch: { input: { $ifNull: ['$username', ''] }, regex: exact } },
+                    100,
                     0,
                   ],
                 },
                 {
-                  $cond: [{ $regexMatch: { input: '$lastName', regex: containsRegex } }, 10, 0],
+                  $cond: [
+                    { $regexMatch: { input: { $ifNull: ['$username', ''] }, regex: prefix } },
+                    50,
+                    0,
+                  ],
                 },
-                { $cond: [{ $gt: ['$stats.followerCount', 1000] }, 15, 0] },
               ],
             },
           },
-        },
-        { $match: { score: { $gt: 0 } } },
-      ];
-
-      if (cursor) {
-        const decoded = decodeCursor(cursor);
-        pipeline.push({
+        }
+      );
+    } else {
+      pipeline.push(
+        {
           $match: {
-            $or: [
-              { score: { $lt: decoded.score } },
-              {
-                score: decoded.score,
-                _id: { $gt: new mongoose.Types.ObjectId(String(decoded.id)) },
-              },
-            ],
+            isHiddenBySystem: { $ne: true },
+            creator: { $nin: blocked },
+            ...(type === 'quotes' ? quoteMatch : { hashtags: new RegExp('^#?' + escaped, 'i') }),
+          },
+        },
+        {
+          $lookup: {
+            from: this.users.collection.name,
+            localField: 'creator',
+            foreignField: '_id',
+            as: 'account',
+          },
+        },
+        {
+          $match: {
+            'account.isBanned': { $ne: true },
+            $or: [{ creator: null }, { 'account.0': { $exists: true } }],
+          },
+        }
+      );
+      if (type === 'hashtags') {
+        pipeline.push(
+          { $unwind: '$hashtags' },
+          { $set: { tag: { $toLower: { $ltrim: { input: '$hashtags', chars: '#' } } } } },
+          { $match: { tag: prefix } },
+          { $group: { _id: { tag: '$tag', quote: '$_id' } } },
+          { $group: { _id: '$_id.tag', score: { $sum: 1 } } }
+        );
+      } else {
+        pipeline.push({
+          $set: {
+            score: {
+              $cond: [{ $regexMatch: { input: { $ifNull: ['$text', ''] }, regex: exact } }, 100, 0],
+            },
           },
         });
       }
-
-      pipeline.push(
-        { $sort: { score: -1, _id: 1 } },
-        { $limit: limit + 1 },
-        { $project: { password: 0, __v: 0 } }
-      );
-
-      const users = await this.userModel.aggregate(pipeline);
-      const { data, pagination } = processPaginatedResults(users, limit, ['score', '_id']);
-
-      return {
-        users: data,
-        pagination,
-      };
-    };
-
-    return cursor ? search() : this.searchCache.getUserSearchResults(query + ':' + limit, search);
-  }
-
-  async searchGlobal({
-    query,
-    type = 'all',
-    limit = 20,
-    cursor = {} as Record<string, string | null>,
-  }) {
-    if (!query || !query.trim()) {
-      return {
-        results: { users: [], quotes: [], hashtags: [] },
-        pagination: { cursor: null, hasMore: false },
-      };
     }
-
-    const escaped = query.replace(/[*+?^${}()|[\]\\]/g, '\\$&');
-    const containsRegex = new RegExp(escaped, 'i');
-    const prefixRegex = new RegExp(`^${escaped}`, 'i');
-
-    const results: { users: unknown[]; quotes: unknown[]; hashtags: unknown[] } = {
-      users: [],
-      quotes: [],
-      hashtags: [],
-    };
-
-    const cursors: Record<string, unknown> = {};
-
-    if (type === 'all' || type === 'users') {
-      const userResult = await this.searchUsers({
-        query,
-        cursor: cursor.users || null,
-        limit,
+    pipeline.push({ $match: after }, { $sort: { score: -1, _id: 1 } }, { $limit: limit + 1 });
+    if (type === 'users')
+      pipeline.push({
+        $project: {
+          username: 1,
+          firstName: 1,
+          lastName: 1,
+          avatarUrl: 1,
+          bio: 1,
+          stats: 1,
+          score: 1,
+        },
       });
-
-      results.users = userResult.users;
-      cursors.users = userResult.pagination.cursor;
+    if (type === 'quotes') pipeline.push({ $unset: ['account', 'imageUrl'] });
+    const model = type === 'users' ? this.users : this.quotes;
+    // shortcut: literal matching scans candidates, add indexed search when measured traffic requires it.
+    const rows = await model.aggregate(pipeline).option({ maxTimeMS: 5000 });
+    const { data, pagination } = processPaginatedResults(rows, limit, ['score', '_id']);
+    if (pagination.cursor) {
+      pagination.cursor = encodeCursor({ ...decodeCursor(pagination.cursor), scope });
     }
-
-    if (type === 'all' || type === 'quotes') {
-      // Use cache for quote search results
-      const searchQuotes = async () => {
-        const quoteQuery: Record<string, unknown> = {
-          isHiddenBySystem: false,
-          $or: [{ text: containsRegex }, { hashtags: prefixRegex }],
-        };
-
-        if (cursor?.quotes) {
-          Object.assign(quoteQuery, buildCursorQuery(cursor.quotes, 'createdAt', -1));
-        }
-
-        const quotes = await this.quoteModel
-          .find(quoteQuery)
-          .select('-imageUrl')
-          .sort({ createdAt: -1 })
-          .limit(limit + 1)
-          .populate('creator', 'username avatarUrl')
-          .lean();
-
-        const { data: quoteData, pagination: quotePagination } = processPaginatedResults(
-          quotes,
-          limit,
-          ['createdAt']
-        );
-
-        return { quotes: quoteData, pagination: quotePagination };
-      };
-      const quotePage = cursor?.quotes
-        ? await searchQuotes()
-        : await this.searchCache.getQuoteSearchResults(query + ':' + limit, searchQuotes);
-      cursors.quotes = quotePage.pagination.cursor;
-      results.quotes = quotePage.quotes;
-    }
-
-    if (type === 'all' || type === 'hashtags') {
-      // Use cache for hashtag search results
-      results.hashtags = await this.searchCache.getHashtagSearchResults(query, async () => {
-        const hashtags = await this.quoteModel.aggregate([
-          { $match: { hashtags: prefixRegex } },
-          { $unwind: '$hashtags' },
-          { $match: { hashtags: prefixRegex } },
-          { $group: { _id: '$hashtags', count: { $sum: 1 } } },
-          { $sort: { count: -1 } },
-          { $limit: Math.ceil(limit / 3) },
-        ]);
-
-        return hashtags.map((h: { _id: string; count: number }) => ({
-          tag: h._id,
-          usageCount: h.count,
-        }));
+    let items = data.map(({ score: _score, ...row }) => row);
+    if (type === 'hashtags') items = data.map(row => ({ tag: row._id, usageCount: row.score }));
+    if (type === 'quotes') {
+      const populated = await this.quotes.populate(items, {
+        path: 'creator',
+        select: 'username firstName lastName avatarUrl',
       });
+      items = await this.viewer.serialize(populated, viewerId);
     }
-
-    return {
-      results,
-      pagination: {
-        cursor: cursors,
-        hasMore: Object.values(cursors).some(Boolean),
-      },
-    };
+    return { type, items, pagination };
   }
 }

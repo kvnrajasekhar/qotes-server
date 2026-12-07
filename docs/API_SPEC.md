@@ -2,7 +2,7 @@
 
 **Version:** 1.0  
 **Date:** September 25, 2026  
-**Base URL:** `https://api.qotes.com/v1`  
+**Base URL:** `https://api.qotes.com`  
 **Document Owner:** K.V.N. Rajasekhar (Qotes Eng. Team head)
 
 ---
@@ -123,7 +123,7 @@ All error responses follow this standard envelope format:
 
 ### 2.1 Register
 
-**Endpoint**: `POST /v1/auth/signup`  
+**Endpoint**: `POST /auth/signup`  
 **Authentication**: None  
 **Rate Limit**: 3 requests per minute
 
@@ -159,7 +159,7 @@ All error responses follow this standard envelope format:
 
 ### 2.2 Login
 
-**Endpoint**: `POST /v1/auth/login`  
+**Endpoint**: `POST /auth/login`  
 **Authentication**: None  
 **Rate Limit**: 5 requests per minute
 
@@ -200,7 +200,7 @@ Set-Cookie: refreshToken=...; HttpOnly; Secure; Max-Age=604800; Path=/
 
 ### 2.3 Refresh Token
 
-**Endpoint**: `POST /v1/auth/refresh`  
+**Endpoint**: `POST /auth/refresh`  
 **Authentication**: Refresh token (httpOnly cookie)  
 **Rate Limit**: 10 requests per minute
 
@@ -234,7 +234,7 @@ Cookie: refreshToken=...
 
 ### 2.4 Logout
 
-**Endpoint**: `POST /v1/auth/logout`  
+**Endpoint**: `POST /auth/logout`  
 **Authentication**: Bearer JWT (access token)  
 **Rate Limit**: None
 
@@ -269,7 +269,7 @@ logout with the revoked bearer token returns `401`.
 
 ### 2.5 Forgot Password
 
-**Endpoint**: `POST /v1/auth/forgot-password`  
+**Endpoint**: `POST /auth/forgot-password`  
 **Authentication**: None  
 **Rate Limit**: 3 requests per minute
 
@@ -294,7 +294,7 @@ logout with the revoked bearer token returns `401`.
 
 ### 2.6 Reset Password
 
-**Endpoint**: `POST /v1/auth/forgotpassword/:userId/:token`  
+**Endpoint**: `POST /auth/forgotpassword/:userId/:token`  
 **Authentication**: None  
 **Rate Limit**: 3 requests per minute
 
@@ -329,7 +329,7 @@ logout with the revoked bearer token returns `401`.
 
 ### 3.1 Create Quote
 
-**Endpoint**: `POST /v1/quote`  
+**Endpoint**: `POST /quote`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 10 requests per minute
 
@@ -393,7 +393,7 @@ of the same creator’s 100 most recent originals.
 
 ### 3.2 Get Quote by ID
 
-**Endpoint**: `GET /v1/quote/:id`  
+**Endpoint**: `GET /quote/:id`  
 **Authentication**: Bearer JWT
 **Rate Limit**: 30 requests per minute
 
@@ -441,7 +441,7 @@ of the same creator’s 100 most recent originals.
 
 ### 3.3 Get All Quotes (Paginated)
 
-**Endpoint**: `GET /v1/quote`  
+**Endpoint**: `GET /quote`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -499,7 +499,7 @@ quotes before the cursor is applied.
 
 ### 3.4 Update Quote
 
-**Endpoint**: `PATCH /v1/quote/:id`  
+**Endpoint**: `PATCH /quote/:id`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 10 requests per minute
 
@@ -559,7 +559,7 @@ quotes before the cursor is applied.
 
 ### 3.5 Delete Quote
 
-**Endpoint**: `DELETE /v1/quote/:id`  
+**Endpoint**: `DELETE /quote/:id`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 10 requests per minute
 
@@ -591,7 +591,7 @@ feeds or user requote lists.
 
 ### 3.6 Get User Quotes
 
-**Endpoint**: `GET /v1/quote/me`  
+**Endpoint**: `GET /quote/me`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -649,7 +649,7 @@ feeds or user requote lists.
 
 ### 4.1 Global Feed
 
-**Endpoint**: `GET /v1/feed/global`  
+**Endpoint**: `GET /feed/global`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -710,7 +710,7 @@ case-insensitive category match.
 
 ### 4.2 Following Feed
 
-**Endpoint**: `GET /v1/feed/following`  
+**Endpoint**: `GET /feed/following`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -767,7 +767,7 @@ case-insensitive category match.
 
 ### 4.3 Discover Feed
 
-**Endpoint**: `GET /v1/feed/discover`  
+**Endpoint**: `GET /feed/discover`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -824,7 +824,7 @@ case-insensitive category match.
 
 ### 4.4 User Quotes Feed
 
-**Endpoint**: `GET /v1/feed/q/:targetuserId`  
+**Endpoint**: `GET /feed/q/:targetuserId`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -901,7 +901,7 @@ reaction `breakdown` responses. Unsupported type values return `400`.
 
 ### 5.1 Toggle Reaction
 
-**Endpoint**: `POST /v1/reaction/:quoteId/toggle`  
+**Endpoint**: `POST /reaction/:quoteId/toggle`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 20 requests per minute
 
@@ -957,7 +957,7 @@ different reaction type returns `409`.
 
 ### 5.2 Get Reaction Breakdown
 
-**Endpoint**: `GET /v1/reaction/:quoteId`  
+**Endpoint**: `GET /reaction/:quoteId`  
 **Authentication**: None (public)  
 **Rate Limit**: 30 requests per minute
 
@@ -988,7 +988,7 @@ different reaction type returns `409`.
 
 ### 5.3 Get Reaction Users
 
-**Endpoint**: `GET /v1/reaction/:quoteId/users`  
+**Endpoint**: `GET /reaction/:quoteId/users`  
 **Authentication**: Optional Bearer JWT (when signed in, blocked users are omitted)
 **Rate Limit**: 30 requests per minute
 
@@ -1034,7 +1034,7 @@ different reaction type returns `409`.
 
 ---
 
-`GET /v1/reaction/:quoteId` returns only aggregate counts. Use the `/users`
+`GET /reaction/:quoteId` returns only aggregate counts. Use the `/users`
 route for the cursor-paginated, optionally type-filtered reactor list.
 
 ## 6. Bookmarks
@@ -1044,12 +1044,12 @@ collection on first use. Its `isDefault` field is `true`. Use `default` or
 the owned collection's `_id` wherever `:id` appears. Unknown collections
 and collections owned by another user return `404`.
 
-| Method and path                              | Success | Response `data`                                                                                                                          |
-| -------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/collections`                        | `200`   | `{ collections, total }`. Each collection includes `_id`, `name`, `description`, `isPrivate`, `isDefault`, `itemCount`, and `createdAt`. |
-| `GET /v1/collections/:id/items?cursor&limit` | `200`   | `{ items: Quote[], pagination: { cursor, hasMore } }`                                                                                    |
-| `POST /v1/collections/:id/items`             | `201`   | `{ collectionId, quoteId, addedAt }`                                                                                                     |
-| `DELETE /v1/collections/:id/items/:quoteId`  | `200`   | `{ collectionId, quoteId }`                                                                                                              |
+| Method and path                           | Success | Response `data`                                                                                                                          |
+| ----------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /collections`                        | `200`   | `{ collections, total }`. Each collection includes `_id`, `name`, `description`, `isPrivate`, `isDefault`, `itemCount`, and `createdAt`. |
+| `GET /collections/:id/items?cursor&limit` | `200`   | `{ items: Quote[], pagination: { cursor, hasMore } }`                                                                                    |
+| `POST /collections/:id/items`             | `201`   | `{ collectionId, quoteId, addedAt }`                                                                                                     |
+| `DELETE /collections/:id/items/:quoteId`  | `200`   | `{ collectionId, quoteId }`                                                                                                              |
 
 Send `{ "quoteId": "..." }` to save a quote. Saving the same quote to the
 same collection returns `409`. A missing quote or bookmark returns `404`.
@@ -1064,7 +1064,7 @@ request's `cursor`. The final page returns `cursor: null`.
 
 ### 7.1 Toggle Follow
 
-**Endpoint**: `POST /v1/user/:id/follow`  
+**Endpoint**: `POST /user/:id/follow`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 20 requests per minute
 
@@ -1100,7 +1100,7 @@ to the authenticated user.
 
 ### 7.2 Get User Followers
 
-**Endpoint**: `GET /v1/user/:userId/followers`  
+**Endpoint**: `GET /user/:userId/followers`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -1145,7 +1145,7 @@ to the authenticated user.
 
 ### 7.3 Get User Following
 
-**Endpoint**: `GET /v1/user/:userId/following`  
+**Endpoint**: `GET /user/:userId/following`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -1190,7 +1190,7 @@ to the authenticated user.
 
 ### 7.4 User Preferences
 
-**Endpoints**: `GET /v1/user/:id/preferences`, `POST /v1/user/:id/preferences`  
+**Endpoints**: `GET /user/:id/preferences`, `POST /user/:id/preferences`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 10 requests per minute
 
@@ -1254,12 +1254,12 @@ strings. GET and POST return `data: { categories, hashtags, authors }`.
 Notifications are enabled when `NOTIFICATIONS_ENABLED=true`. All endpoints
 require a Bearer JWT and are limited to 100 requests per minute per client.
 
-| Method and path                                | Success | Contract                                             |
-| ---------------------------------------------- | ------- | ---------------------------------------------------- |
-| `GET /v1/notification?cursor&limit&unreadOnly` | `200`   | `{ notifications, pagination: { cursor, hasMore } }` |
-| `GET /v1/notification/unread-count`            | `200`   | `{ unreadCount }`                                    |
-| `PATCH /v1/notification/:id/read`              | `200`   | Marks that user's notification read; repeat-safe     |
-| `POST /v1/notification/read-all`               | `200`   | `{ modifiedCount }`; repeat-safe                     |
+| Method and path                             | Success | Contract                                             |
+| ------------------------------------------- | ------- | ---------------------------------------------------- |
+| `GET /notification?cursor&limit&unreadOnly` | `200`   | `{ notifications, pagination: { cursor, hasMore } }` |
+| `GET /notification/unread-count`            | `200`   | `{ unreadCount }`                                    |
+| `PATCH /notification/:id/read`              | `200`   | Marks that user's notification read; repeat-safe     |
+| `POST /notification/read-all`               | `200`   | `{ modifiedCount }`; repeat-safe                     |
 
 Unauthenticated calls return `401`, throttled calls return `429`, and inaccessible
 notifications return `404`. The prior `PATCH /notification/read-all` remains as
@@ -1269,7 +1269,7 @@ legacy `notification:new` event is also emitted during migration.
 
 ### 7.6 Block and Unblock
 
-`POST /v1/safety/block/:userId` and `DELETE /v1/safety/block/:userId`
+`POST /safety/block/:userId` and `DELETE /safety/block/:userId`
 require a Bearer JWT and return `200` with `{ blocked: true }` and
 `{ blocked: false }`, respectively. Both operations are safe to retry.
 Blocking removes follows in both directions. Blocked users' quotes are
@@ -1278,7 +1278,7 @@ and requoting across a block return `403`.
 
 ### 7.7 Report a User or Quote
 
-`POST /v1/safety/report` requires a Bearer JWT and returns `201` with
+`POST /safety/report` requires a Bearer JWT and returns `201` with
 `{ reportId, status: 'PENDING' }` in `data`.
 
 ```typescript
@@ -1298,7 +1298,7 @@ an unknown target returns `404`, and a duplicate report returns `409`.
 
 ### 8.1 Get User Profile
 
-**Endpoint**: `GET /v1/user/u/:username`  
+**Endpoint**: `GET /user/u/:username`  
 **Authentication**: Optional Bearer JWT. For a signed-in viewer, `isBlocked` is true if either user has blocked the other.
 **Rate Limit**: 30 requests per minute
 
@@ -1338,7 +1338,7 @@ an unknown target returns `404`, and a duplicate report returns `409`.
 
 ### 8.2 Get Current User Profile
 
-**Endpoint**: `GET /v1/user/profile/me`  
+**Endpoint**: `GET /user/profile/me`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -1369,7 +1369,7 @@ an unknown target returns `404`, and a duplicate report returns `409`.
 
 ### 8.3 Update Current User Profile
 
-**Endpoint**: `PATCH /v1/user/profile/me`  
+**Endpoint**: `PATCH /user/profile/me`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 10 requests per minute
 
@@ -1416,7 +1416,7 @@ an unknown target returns `404`, and a duplicate report returns `409`.
 
 ### 8.4 Update User Avatar
 
-**Endpoint**: `PUT /v1/user/avatar`  
+**Endpoint**: `PUT /user/avatar`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 5 requests per hour
 
@@ -1447,7 +1447,7 @@ avatar: File (image/*, max 5MB)
 
 ### 8.5 Get Suggested Users
 
-**Endpoint**: `GET /v1/user/suggested`  
+**Endpoint**: `GET /user/suggested`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 30 requests per minute
 
@@ -1486,7 +1486,7 @@ avatar: File (image/*, max 5MB)
 
 ### 8.6 Delete Current Account
 
-`DELETE /v1/user/profile/me` requires a Bearer JWT and returns `204`.
+`DELETE /user/profile/me` requires a Bearer JWT and returns `204`.
 It deletes the account and owned content, removes bookmarks and other
 account activity, revokes refresh tokens, and clears the refresh cookie.
 Other users' replies and requotes are detached from deleted content.
@@ -1496,7 +1496,7 @@ Avatar removal from Cloudinary is best effort after the database commit.
 
 ## 9. Observability and Launch Endpoints
 
-All paths in this section are root-relative; no /v1 prefix is configured.
+All paths in this section are root-relative.
 
 ### 9.1 Health Check
 
@@ -1684,13 +1684,13 @@ Decoded:
 **Initial Request**:
 
 ```
-GET /v1/feed/global?limit=10
+GET /feed/global?limit=10
 ```
 
 **Subsequent Request**:
 
 ```
-GET /v1/feed/global?limit=10&cursor=eyJpZCI6IjUwN2YxZjc3YmNmODZjZDc5OTQzOTAxMSIsImNyZWF0ZWRBdCI6IjIwMjYtMDktMjVUMTA6MzA6MDAuMDAwWiJ9
+GET /feed/global?limit=10&cursor=eyJpZCI6IjUwN2YxZjc3YmNmODZjZDc5OTQzOTAxMSIsImNyZWF0ZWRBdCI6IjIwMjYtMDktMjVUMTA6MzA6MDAuMDAwWiJ9
 ```
 
 **Response Meta**:
@@ -1747,3 +1747,85 @@ type WebhookEvent =
 - **Next Review**: November/December, 2026
 - **Approved By**: K.V.N. Rajasekhar (Qotes Eng. Team Head)
 - **Change History**: Initial version for Phase 1 production release
+
+## 13. Search and Comments
+
+These routes use the application's configured API prefix and its standard success/error envelope.
+Quote discussion uses comments. Reflections have no server endpoint. Requotes remain quote content.
+
+### Search
+
+`GET /search?q=wisdom&type=quotes&limit=20&cursor=...` accepts public requests and optional Bearer authentication.
+A supplied invalid token is rejected. `q` is trimmed and must contain 1–100 characters.
+`type` is `quotes` (default), `users`, or `hashtags`. `limit` is 1–100, default 20.
+Each result type is requested and paginated independently.
+
+The response data is `{ type, items, pagination: { cursor, hasMore } }`.
+Quote items use the existing quote/viewer representation. User items contain only `_id`,
+`username`, `firstName`, `lastName`, `avatarUrl`, `bio`, and `stats` when available.
+Hashtag items are `{ tag, usageCount }`, with lowercase tags and no leading `#`.
+Counts include only visible matching quotes, counting each tag once per quote.
+
+Matching is literal and case-insensitive. Quote search covers text, attributed author and hashtags.
+People search covers username and first/last names. Exact usernames rank before username prefixes,
+then remaining name matches. Exact quote text ranks before other quote matches. Equal scores use
+ascending `_id` ordering. Hashtags use descending usage count and ascending tag ordering.
+Cursors are opaque, scoped to the query, result type and viewer. Invalid or mismatched cursors return 400.
+Results exclude blocked users in either direction, banned accounts, hidden quotes, and orphaned
+account-owned quotes. External quotes with no creator remain searchable. Responses are uncached
+so viewer visibility and interaction state are resolved on each request. Search work has a five-second
+MongoDB execution limit. Literal matching should be replaced with indexed search when measured load requires it.
+
+### Comments and replies
+
+| Method | Path                           | Result                                   |
+| ------ | ------------------------------ | ---------------------------------------- |
+| GET    | `/quotes/:quoteId/comments`    | Root comments, newest first              |
+| POST   | `/quotes/:quoteId/comments`    | Create a root comment or reply, HTTP 201 |
+| GET    | `/comments/:commentId/replies` | Replies to a root comment, newest first  |
+| PATCH  | `/comments/:commentId`         | Edit your comment, HTTP 200              |
+| DELETE | `/comments/:commentId`         | Soft-delete your comment, HTTP 204       |
+
+`/quote/:quoteId/comments` aliases the plural quote comments route for existing singular quote URLs.
+Read routes accept optional authentication. Writes require Bearer authentication and allow 20 requests
+per minute per configured rate-limit identifier. All routes also use the application's read rate limit.
+List queries accept `cursor` and `limit` (1–100, default 20). Cursor ordering is descending
+`createdAt` and `_id`. List data is `{ comments: Comment[], pagination: { cursor, hasMore } }`.
+
+Create bodies are `{ text, parentCommentId? }`. Edit bodies are `{ text }`.
+Text is trimmed plain text with 1–2000 UTF-16 code units. Replies have one level. The parent must be
+an undeleted root comment on the same quote. Hidden quotes, unavailable accounts, blocking,
+and ownership are checked before performing the operation. Comment authors expose only public
+identity fields. Deleted root comments remain as tombstones with `text: null` so their replies can
+be read. Deleted replies are omitted. Repeated deletes by the owner succeed without decrementing again.
+
+Comment fields are `_id`, `quote`, `author`, `text`, `parentComment`, `repliesCount`, `createdAt`,
+`isEdited`, `isDeleted`, and optional `updatedAt`. `author` contains `_id`, username, names and avatar URL.
+`commentsCount` on quotes counts live root comments and replies. It excludes soft-deleted comments.
+`repliesCount` counts live direct replies. Counts are aggregate totals and may include authors hidden
+from an individual viewer by blocking. Existing quote records can lack `commentsCount` until backfilled.
+
+Creation requires an `Idempotency-Key` of 1–128 printable non-space ASCII characters.
+The client generates it once per intended comment and reuses it for retries. The database enforces
+uniqueness per author. The key, payload hash, original creation response, counters and notification
+record commit in one transaction. Same key and payload replay the original response, including after
+edits or soft deletion. A different quote, parent or text under the same key returns 409. An unresolved
+concurrent duplicate returns 409 and can be retried with the same key. Keys remain with the comment
+until account data is deleted. Refresh the comment list to obtain later edits/deletion state.
+
+When `NOTIFICATIONS_ENABLED=true`, comment/reply notifications are persisted in the comment transaction,
+excluding self-notifications. Socket delivery is attempted after commit. Offline users retrieve the
+persisted notification from their inbox. Deleting a comment marks its notifications deleted.
+
+MongoDB transactions require a replica set. The unique partial comment index on `{ author, requestKey }`
+and the comment list compound index must exist before accepting writes. Legacy comments have no
+request keys and remain readable. Existing comment/reply counters should be reconciled against live
+comments when enabling this API for legacy data.
+
+For existing data, run `node scripts/reconcile-comment-counts.cjs` before enabling the comments UI.
+This uses `MONGO_URI`, creates the required comment indexes and reconciles quote/comment counters in
+one transaction. It is safe to repeat. Schedule a maintenance window for a large legacy dataset,
+since reconciliation writes every quote and comment. Restart API/cache instances afterward if
+cached quote counters predate reconciliation. The script does not delete comments or convert requotes.
+Quote searches beginning with `#` browse that exact hashtag, accepting stored tags with or without
+the prefix. For example, `GET /search?q=%23wisdom&type=quotes` lists quotes tagged `wisdom`.

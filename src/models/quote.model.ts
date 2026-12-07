@@ -9,6 +9,7 @@ interface IQuote extends Document {
   likes: number;
   saves: number;
   requotes: number;
+  commentsCount: number;
   reactions: Map<string, number>;
   isRequote: boolean;
   parentQuoteId?: mongoose.Types.ObjectId;
@@ -31,6 +32,7 @@ const QuoteSchema = new Schema<IQuote>({
   likes: { type: Number, default: 0 },
   saves: { type: Number, default: 0 },
   requotes: { type: Number, default: 0 },
+  commentsCount: { type: Number, default: 0 },
   reactions: { type: Map, of: Number, default: {} },
   isRequote: { type: Boolean, default: false },
   parentQuoteId: { type: Schema.Types.ObjectId, ref: 'Quote', index: true },
