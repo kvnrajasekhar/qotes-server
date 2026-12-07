@@ -13,6 +13,8 @@ import { CollectionsService } from './modules/collections/collections.service';
 import { UsersService } from './modules/users/users.service';
 import { ReactionsService } from './modules/reactions/reactions.service';
 import { FeedsService } from './modules/feeds/feeds.service';
+import { SearchService } from './modules/search/search.service';
+import { CommentsService } from './modules/comments/comments.service';
 import { createApiValidationPipe } from './shared/validation/api-validation.pipe';
 import { HttpExceptionFilter } from './shared/filters/http-exception.filter';
 import { redis } from './shared/utils/redis.utils';
@@ -80,12 +82,60 @@ describe('AppModule route wiring', () => {
       'POST /user/follow/:id',
       'GET /quote/:id',
       'POST /reaction/:quoteId/toggle',
+      'GET /search',
+      'GET /quotes/:quoteId/comments',
+      'POST /quotes/:quoteId/comments',
+      'GET /comments/:id/replies',
+      'PATCH /comments/:id',
+      'DELETE /comments/:id',
     ]));
     expect(Object.keys(connection.models)).toEqual(expect.arrayContaining([
       'User', 'Quote', 'Token', 'Follow', 'Collection', 'CollectionItem', 'Reaction', 'Comment',
       'Notification', 'Block', 'UserContentPreference', 'Report', 'ReportStats',
     ]));
     expect(connection.models.model).toBeUndefined();
+  });
+
+  it('validates search and comment HTTP contracts and allows public reads', async () => {
+    jest.mocked(redis.eval).mockResolvedValue([1, 59999]);
+    const base = await app.getUrl();
+    const quoteId = '507f1f77bcf86cd799439011';
+    const page = { cursor: null, hasMore: false };
+    const search = jest.spyOn(app.get(SearchService), 'search').mockResolvedValue({ type: 'quotes', items: [], pagination: page });
+    const comments = jest.spyOn(app.get(CommentsService), 'list').mockResolvedValue({ comments: [], pagination: page });
+    try {
+      expect((await fetch(base + '/search?q=wisdom&type=quotes')).status).toBe(200);
+      expect(search).toHaveBeenCalledWith(expect.objectContaining({ q: 'wisdom', type: 'quotes' }), undefined);
+      for (const query of ['q=', 'q=words&type=invalid', 'q=words&limit=0', 'q=words&limit=101']) {
+        expect((await fetch(base + '/search?' + query)).status).toBe(400);
+      }
+      expect((await fetch(base + '/quotes/' + quoteId + '/comments')).status).toBe(200);
+      expect(comments).toHaveBeenCalled();
+      expect((await fetch(base + '/quotes/' + quoteId + '/comments', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Hello' })
+      })).status).toBe(401);
+      const auth = jest.spyOn(JwtAuthGuard.prototype, 'canActivate').mockImplementation(async (context: any) => {
+        context.switchToHttp().getRequest().user = { id: quoteId, userId: quoteId };
+        return true;
+      });
+      const create = jest.spyOn(app.get(CommentsService), 'create').mockResolvedValue({ _id: quoteId, text: 'Hello' });
+      try {
+        const post = (text: string) => fetch(base + '/quotes/' + quoteId + '/comments', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'intent' },
+          body: JSON.stringify({ text })
+        });
+        expect((await post('  Hello  ')).status).toBe(201);
+        expect(create).toHaveBeenCalledWith(quoteId, quoteId, expect.objectContaining({ text: 'Hello' }), 'intent');
+        expect((await post('   ')).status).toBe(400);
+        expect((await post('x'.repeat(2001))).status).toBe(400);
+      } finally {
+        auth.mockRestore();
+        create.mockRestore();
+      }
+    } finally {
+      search.mockRestore();
+      comments.mockRestore();
+    }
   });
 
   it('enforces auth and feature write rate limits over HTTP', async () => {

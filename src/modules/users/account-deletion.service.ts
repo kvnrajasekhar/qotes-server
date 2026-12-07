@@ -70,10 +70,28 @@ export class AccountDeletionService {
       const collectionIds = await collections.distinct('_id', { owner: id }).session(session);
       const deletedComments = await comments
         .find({ $or: [{ author: id }, { quote: { $in: quoteIds } }] })
-        .select('_id')
+        .select('_id quote parentComment isDeleted')
         .session(session)
         .lean();
       const commentIds = deletedComments.map(comment => comment._id);
+      const survivingQuoteComments = deletedComments.filter(
+        comment =>
+          !comment.isDeleted && !quoteIds.some(quoteId => String(quoteId) === String(comment.quote))
+      );
+      for (const comment of survivingQuoteComments) {
+        await quotes.updateOne(
+          { _id: comment.quote, commentsCount: { $gt: 0 } },
+          { $inc: { commentsCount: -1 } },
+          { session }
+        );
+        if (comment.parentComment) {
+          await comments.updateOne(
+            { _id: comment.parentComment, repliesCount: { $gt: 0 } },
+            { $inc: { repliesCount: -1 } },
+            { session }
+          );
+        }
+      }
       const personalItems = await items
         .find({ collectionId: { $in: collectionIds }, quoteId: { $nin: quoteIds } })
         .select('quoteId')
@@ -164,10 +182,12 @@ export class AccountDeletionService {
       await db.model('ReportStats').deleteMany({ targetId: { $in: contentIds } }, { session });
       await db.model('Token').deleteMany({ userId: id }, { session });
 
-      return { user, quoteIds, collectionIds, edges, decrements };
+      return { user, quoteIds, collectionIds, edges, decrements, survivingQuoteComments };
     });
 
     this.cache.emitUserDeleted(userId);
+    for (const comment of removed.survivingQuoteComments)
+      this.cache.emitQuoteUpdated(String(comment.quote));
     for (const quoteId of removed.quoteIds) this.cache.emitQuoteDeleted(String(quoteId), userId);
     for (const collectionId of removed.collectionIds)
       this.cache.emitCollectionDeleted(String(collectionId), userId);
