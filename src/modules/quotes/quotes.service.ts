@@ -1,3 +1,5 @@
+import { INotification } from '../../models/notification.model';
+import { writeActivity, publishActivity } from '../notifications/activity.util';
 import {
   Injectable,
   BadRequestException,
@@ -18,8 +20,6 @@ import { QuoteCacheService } from '../../infrastructure/cache/quote.cache';
 import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
 import type { UpdateQuoteDto } from './quotes.dto';
 import { rejectNearDuplicate, screenQuoteText } from './quote-integrity';
-
-const NOTIFICATIONS_ENABLED = process.env.NOTIFICATIONS_ENABLED === 'true';
 
 @Injectable()
 export class QuotesService {
@@ -55,7 +55,9 @@ export class QuotesService {
     isHiddenBySystem?: boolean;
   }) {
     screenQuoteText(text);
+    let events: INotification[] = [];
     const savedQuote = await this.quoteModel.db.transaction(async session => {
+      events = [];
       await this.safety.lockActiveUser(creator, session);
       if (!isRequote) await this.checkRecentQuotes(text, creator, session);
       if (taggedUsers.length) {
@@ -124,39 +126,40 @@ export class QuotesService {
           { session }
         );
       }
+      if (isRequote) {
+        const parent = await this.quoteModel
+          .findById(parentQuoteId)
+          .select('creator')
+          .session(session)
+          .lean();
+        if (parent?.creator) {
+          const event = await writeActivity(this.quoteModel.db, session, {
+            recipient: String(parent.creator),
+            sender: creator,
+            type: NOTIFICATION_TYPES.REQUOTE_QUOTE,
+            message: 'Someone echoed your quote',
+            referenceId: String(quote._id),
+            referenceType: REFERENCE_TYPES.QUOTE,
+            metadata: { originalQuoteId: parentQuoteId },
+          });
+          if (event) events.push(event);
+        }
+      }
+      for (const recipient of new Set(taggedUsers.map(id => id.toLowerCase()))) {
+        const event = await writeActivity(this.quoteModel.db, session, {
+          recipient,
+          sender: creator,
+          type: NOTIFICATION_TYPES.MENTION_USER,
+          message: 'Someone mentioned you in a quote',
+          referenceId: String(quote._id),
+          referenceType: REFERENCE_TYPES.QUOTE,
+        });
+        if (event) events.push(event);
+      }
       return quote;
     });
 
-    if (isRequote && NOTIFICATIONS_ENABLED) {
-      void process.nextTick(async () => {
-        try {
-          const parentQuote = await this.quoteModel
-            .findById(parentQuoteId)
-            .select('creator text author')
-            .lean();
-          const requoter = await this.userModel.findById(creator).lean();
-
-          if (parentQuote?.creator && requoter && parentQuote.creator.toString() !== creator) {
-            await this.notificationsService.createNotification({
-              recipient: parentQuote.creator.toString(),
-              sender: creator,
-              type: NOTIFICATION_TYPES.REQUOTE_QUOTE,
-              message: `${requoter.username || 'Someone'} requoted your quote`,
-              referenceId: savedQuote._id.toString(),
-              referenceType: REFERENCE_TYPES.QUOTE,
-              metadata: {
-                originalQuoteId: parentQuoteId,
-                originalQuoteText: parentQuote.text,
-                originalQuoteAuthor: parentQuote.author,
-                senderName: requoter.username,
-              },
-            });
-          }
-        } catch (error) {
-          console.error('Failed to create requote notification:', error);
-        }
-      });
-    }
+    events.forEach(publishActivity);
 
     await this.quoteCache.warmUpQuoteCache(savedQuote);
     this.cacheInvalidation.emitQuoteCreated(savedQuote._id.toString(), creator);
@@ -268,9 +271,11 @@ export class QuotesService {
     if (quote.creator?.toString() !== creator)
       throw new ForbiddenException('Cannot delete another user’s quote');
 
-    await this.quoteModel.db.transaction(async session => {
+    const hiddenIds = await this.quoteModel.db.transaction(async session => {
+      await this.safety.lockActiveUser(creator, session);
       let parentIds = [quote._id];
       const descendantIds = [];
+      const db = this.quoteModel.db;
       while (parentIds.length) {
         const children = await this.quoteModel
           .find({ parentQuoteId: { $in: parentIds } })
@@ -289,12 +294,46 @@ export class QuotesService {
       }
       const result = await this.quoteModel.deleteOne({ _id: quote._id, creator }, { session });
       if (!result.deletedCount) throw new NotFoundException('Quote not found');
+      const comments = db.model('Comment');
+      const commentIds = await comments.distinct('_id', { quote: quote._id }).session(session);
+      await comments.deleteMany({ quote: quote._id }, { session });
+      await db.model('Reaction').deleteMany({ quote: quote._id }, { session });
+      await db.model('ReactionToggle').deleteMany({ quote: quote._id }, { session });
+      await db.model('CollectionItem').deleteMany({ quoteId: quote._id }, { session });
+      await db
+        .model('UserContentPreference')
+        .deleteMany({ type: 'QUOTE', targetId: String(quote._id) }, { session });
+      await db
+        .model('Report')
+        .deleteMany({ targetId: quote._id, targetType: 'QUOTE' }, { session });
+      await db
+        .model('ReportStats')
+        .deleteMany({ targetId: quote._id, targetType: 'QUOTE' }, { session });
+      await db.model('Notification').deleteMany(
+        {
+          $or: [
+            { referenceId: { $in: [quote._id, ...descendantIds, ...commentIds] } },
+            { 'metadata.quoteId': String(quote._id) },
+            { 'metadata.originalQuoteId': String(quote._id) },
+          ],
+        },
+        { session }
+      );
+      if (quote.parentQuoteId)
+        await this.quoteModel.updateOne(
+          { _id: quote.parentQuoteId, requotes: { $gt: 0 } },
+          { $inc: { requotes: -1 } },
+          { session }
+        );
       await this.userModel.updateOne(
         { _id: creator, 'stats.quoteCount': { $gt: 0 } },
         { $inc: { 'stats.quoteCount': -1 } },
         { session }
       );
+      return descendantIds;
     });
+    for (const hiddenId of hiddenIds) this.cacheInvalidation.emitQuoteUpdated(String(hiddenId));
+    if (quote.parentQuoteId) this.cacheInvalidation.emitQuoteUpdated(String(quote.parentQuoteId));
     if (quote) {
       // Invalidate quote cache
       this.cacheInvalidation.emitQuoteDeleted(id, quote.creator?.toString() || '');

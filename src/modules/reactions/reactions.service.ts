@@ -1,3 +1,6 @@
+import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
+import { INotification } from '../../models/notification.model';
+import { writeActivity, publishActivity } from '../notifications/activity.util';
 import { SafetyService } from '../safety/safety.service';
 import {
   BadRequestException,
@@ -33,7 +36,8 @@ export class ReactionsService {
     @InjectModel(Reaction.modelName) private reactionModel: Model<IReaction>,
     @InjectModel(Quote.modelName) private quoteModel: Model<IQuote>,
     @InjectModel(ReactionToggle.modelName) private toggleModel: Model<IReactionToggle>,
-    private readonly safety: SafetyService
+    private readonly safety: SafetyService,
+    private readonly cache: CacheInvalidationService
   ) {}
 
   async toggleReaction(userId: string, quoteId: string, type: string, idempotencyKey: string) {
@@ -47,6 +51,7 @@ export class ReactionsService {
     }
 
     const session = await this.reactionModel.startSession();
+    let event: INotification | undefined;
     let action: ReactionAction | undefined;
     let oldType: IReaction['type'] | undefined;
     let replay: Record<string, unknown> | undefined;
@@ -54,6 +59,7 @@ export class ReactionsService {
 
     try {
       await session.withTransaction(async () => {
+        event = undefined;
         action = undefined;
         oldType = undefined;
 
@@ -131,6 +137,31 @@ export class ReactionsService {
         if (quoteUpdate.matchedCount === 0) {
           throw new NotFoundException('Quote not found');
         }
+        if (
+          quote.creator &&
+          String(quote.creator) !== userId &&
+          process.env.NOTIFICATIONS_ENABLED === 'true'
+        ) {
+          await this.reactionModel.db.model('Notification').deleteMany(
+            {
+              recipient: quote.creator,
+              sender: userId,
+              referenceId: quoteObjectId,
+              type: 'LIKE_QUOTE',
+            },
+            { session }
+          );
+          if (nextAction !== 'removed')
+            event = await writeActivity(this.reactionModel.db, session, {
+              recipient: String(quote.creator),
+              sender: userId,
+              type: 'LIKE_QUOTE',
+              message: 'Someone reacted to your quote',
+              referenceId: quoteId,
+              referenceType: 'Quote',
+              metadata: { reactionType: type },
+            });
+        }
         action = nextAction;
         const counts = await this.reactionModel
           .aggregate<{
@@ -176,8 +207,12 @@ export class ReactionsService {
       await session.endSession();
     }
 
+    publishActivity(event);
     if (replay) return replay;
-    if (committedResponse) return committedResponse;
+    if (committedResponse) {
+      this.cache.emitQuoteUpdated(quoteId);
+      return committedResponse;
+    }
 
     if (!action) {
       throw new Error('Reaction transaction completed without an outcome');

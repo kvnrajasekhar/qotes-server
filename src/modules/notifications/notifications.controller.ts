@@ -37,6 +37,8 @@ export class NotificationsController {
     if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 50) {
       throw new BadRequestException('limit must be an integer between 1 and 50');
     }
+    if (unreadOnly !== undefined && !['true', 'false'].includes(unreadOnly))
+      throw new BadRequestException('unreadOnly must be true or false');
     const parsedUnreadOnly =
       typeof unreadOnly === 'string' ? unreadOnly.toLowerCase() === 'true' : Boolean(unreadOnly);
 

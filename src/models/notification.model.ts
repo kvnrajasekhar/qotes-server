@@ -91,7 +91,7 @@ const NotificationSchema = new Schema<INotification>(
 // Compound indexes for optimized queries
 NotificationSchema.index({ recipient: 1, createdAt: -1 }); // User's notifications in chronological order
 NotificationSchema.index({ recipient: 1, isRead: 1, createdAt: -1 }); // Unread notifications
-NotificationSchema.index({ recipient: 1, isDeleted: 1, createdAt: -1 }); // Exclude deleted notifications
+NotificationSchema.index({ recipient: 1, isDeleted: 1, createdAt: -1, _id: -1 }); // Exclude deleted notifications
 
 // TTL index for automatic cleanup (90 days)
 // Commented out by default - enable if needed

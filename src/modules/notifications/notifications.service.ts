@@ -1,11 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { isObjectIdOrHexString, Model } from 'mongoose';
 
 import Notification, { INotification } from '../../models/notification.model';
 import { NOTIFICATION_CONFIG } from './notification.constants';
 import { getIO } from './notification.socket';
-import { buildCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
+import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 
 declare global {
   var userSocketMap: Map<string, Set<string>> | undefined;
@@ -118,6 +118,15 @@ export class NotificationsService {
     return userSocketMap.has(userId) && userSocketMap.get(userId)!.size > 0;
   }
 
+  private async inboxFilter(userId: string) {
+    const blocks = await this.notificationModel.db
+      .model('Block')
+      .find({ $or: [{ blocker: userId }, { blocked: userId }] })
+      .lean();
+    const blocked = blocks.map(row => (String(row.blocker) === userId ? row.blocked : row.blocker));
+    return { recipient: userId, isDeleted: false, sender: { $nin: blocked } };
+  }
+
   async getNotifications(
     userId: string,
     {
@@ -127,11 +136,12 @@ export class NotificationsService {
     }: GetNotificationsOptions = {}
   ) {
     try {
-      const sanitizedLimit = Math.min(limit, NOTIFICATION_CONFIG.MAX_PAGE_SIZE);
+      if (!Number.isInteger(limit) || limit < 1 || limit > NOTIFICATION_CONFIG.MAX_PAGE_SIZE)
+        throw new BadRequestException('Invalid notification page size');
+      const sanitizedLimit = limit;
 
       const query: Record<string, unknown> = {
-        recipient: userId,
-        isDeleted: false,
+        ...(await this.inboxFilter(userId)),
       };
 
       if (unreadOnly) {
@@ -139,18 +149,19 @@ export class NotificationsService {
       }
 
       if (cursor) {
-        Object.assign(query, buildCursorQuery(cursor, 'createdAt', -1));
+        Object.assign(query, buildQuoteCursorQuery(cursor));
       }
 
       const notifications = await this.notificationModel
         .find(query)
-        .populate('sender', 'username name avatarUrl')
-        .sort({ createdAt: -1 })
+        .populate('sender', 'username avatarUrl')
+        .sort({ createdAt: -1, _id: -1 })
         .limit(sanitizedLimit + 1)
         .lean();
 
       const { data, pagination } = processPaginatedResults(notifications, sanitizedLimit, [
         'createdAt',
+        '_id',
       ]);
 
       return {
@@ -164,6 +175,8 @@ export class NotificationsService {
   }
 
   async markAsRead(notificationId: string, userId: string) {
+    if (!isObjectIdOrHexString(notificationId))
+      throw new BadRequestException('Invalid notification ID');
     try {
       const notification = await this.notificationModel.findOne({
         _id: notificationId,
@@ -216,9 +229,8 @@ export class NotificationsService {
   async getUnreadCount(userId: string): Promise<number> {
     try {
       const count = await this.notificationModel.countDocuments({
-        recipient: userId,
+        ...(await this.inboxFilter(userId)),
         isRead: false,
-        isDeleted: false,
       });
       return count;
     } catch (error) {
@@ -249,6 +261,8 @@ export class NotificationsService {
   }
 
   async deleteNotification(notificationId: string, userId: string) {
+    if (!isObjectIdOrHexString(notificationId))
+      throw new BadRequestException('Invalid notification ID');
     try {
       const notification = await this.notificationModel.findOne({
         _id: notificationId,
@@ -261,6 +275,7 @@ export class NotificationsService {
 
       notification.isDeleted = true;
       await notification.save();
+      await this.emitUnreadCount(userId);
 
       return notification;
     } catch (error) {

@@ -11,12 +11,14 @@ jest.mock('../../infrastructure/cache/cache-invalidation.service', () => ({ Cach
 const userId = new Types.ObjectId().toString();
 const quoteId = new Types.ObjectId().toString();
 
-function createService(existingReaction?: Partial<IReaction>, priorToggle?: Record<string, unknown> | null) {
+function createService(existingReaction?: Partial<IReaction>, priorToggle?: Record<string, unknown> | null, owner = userId) {
   const session = {
     withTransaction: jest.fn(async (callback: () => Promise<void>) => callback()),
     endSession: jest.fn(),
   };
+  const notifications = { create: jest.fn(async (..._args: unknown[]) => [{ recipient: owner }]), deleteMany: jest.fn(async (..._args: unknown[]) => ({})) };
   const reactionModel = {
+    db: { model: (name: string) => name === 'User' ? { updateOne: async () => ({ matchedCount: 1 }) } : notifications },
     startSession: jest.fn().mockImplementation(() => Promise.resolve(session)),
     findOne: jest.fn().mockReturnValue({
       session: jest.fn().mockImplementation(() => Promise.resolve(existingReaction || null)),
@@ -29,7 +31,7 @@ function createService(existingReaction?: Partial<IReaction>, priorToggle?: Reco
   };
   const quoteModel = {
     findOne: jest.fn().mockReturnValue({
-      select: () => ({ session: () => ({ lean: async () => ({ _id: quoteId, creator: userId }) }) }),
+      select: () => ({ session: () => ({ lean: async () => ({ _id: quoteId, creator: owner }) }) }),
     }),
     exists: jest.fn().mockImplementation(() => Promise.resolve({ _id: quoteId })),
     updateOne: jest.fn().mockImplementation(() => Promise.resolve({ matchedCount: 1 })),
@@ -44,14 +46,16 @@ function createService(existingReaction?: Partial<IReaction>, priorToggle?: Reco
     assertCanInteract: jest.fn<(user: string, target: string) => Promise<void>>(),
     lockActiveUser: jest.fn(),
   };
+  const cache = { emitQuoteUpdated: jest.fn() };
   const service = new ReactionsService(
     reactionModel as unknown as Model<IReaction>,
     quoteModel as unknown as Model<IQuote>,
     toggleModel as unknown as Model<IReactionToggle>,
     safety as unknown as SafetyService,
+    cache as never,
   );
 
-  return { service, reactionModel, quoteModel, toggleModel, session, safety };
+  return { service, reactionModel, quoteModel, toggleModel, session, safety, notifications, cache };
 }
 
 describe("ReactionsService", () => {
@@ -152,5 +156,29 @@ describe("ReactionsService", () => {
 
     await expect(service.toggleReaction(userId, quoteId, "clap", "intent-key-06")).resolves.toEqual(response);
     expect(reactionModel.create).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('reaction Activity consistency', () => {
+  it('updates one inbox event for another writer and removes it when the reaction is removed', async () => {
+    const before = process.env.NOTIFICATIONS_ENABLED;
+    process.env.NOTIFICATIONS_ENABLED = 'true';
+    try {
+      const owner = new Types.ObjectId().toString();
+      const added = createService(undefined, null, owner);
+      await added.service.toggleReaction(userId, quoteId, 'insightful', 'activity-key-01');
+      expect(added.notifications.create).toHaveBeenCalledWith([expect.objectContaining({ recipient: owner, sender: userId, type: 'LIKE_QUOTE', metadata: { reactionType: 'insightful' } })], { session: added.session });
+      const removed = createService({ _id: new Types.ObjectId(), type: 'clap' }, null, owner);
+      await removed.service.toggleReaction(userId, quoteId, 'clap', 'activity-key-02');
+      expect(removed.notifications.deleteMany).toHaveBeenCalled();
+      expect(removed.notifications.create).not.toHaveBeenCalled();
+      const replay = createService(undefined, { type: 'clap', response: { action: 'added' } }, owner);
+      await replay.service.toggleReaction(userId, quoteId, 'clap', 'activity-key-03');
+      expect(replay.cache.emitQuoteUpdated).not.toHaveBeenCalled();
+      expect(added.cache.emitQuoteUpdated).toHaveBeenCalledWith(quoteId);
+      expect(replay.notifications.create).not.toHaveBeenCalled();
+      expect(replay.notifications.deleteMany).not.toHaveBeenCalled();
+    } finally { if (before === undefined) delete process.env.NOTIFICATIONS_ENABLED; else process.env.NOTIFICATIONS_ENABLED = before; }
   });
 });

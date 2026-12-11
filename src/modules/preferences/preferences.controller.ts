@@ -1,4 +1,15 @@
-import { Controller, UseInterceptors, Post, UseGuards, Request, Body } from '@nestjs/common';
+import {
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Query,
+  UseInterceptors,
+  Post,
+  UseGuards,
+  Request,
+  Body,
+} from '@nestjs/common';
 import { PreferencesService } from './preferences.service';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import { AuthGuard } from '../../shared/guards/auth.guard';
@@ -10,6 +21,16 @@ import { NotInterestedDto } from './preferences.dto';
 @UseGuards(AuthGuard)
 export class PreferencesController {
   constructor(private preferencesService: PreferencesService) {}
+
+  @Get('not-interested')
+  list(@Request() req: AuthenticatedRequest, @Query('cursor') cursor?: string) {
+    return this.preferencesService.list(req.user.id, cursor);
+  }
+
+  @Delete('not-interested/:id')
+  remove(@Request() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.preferencesService.remove(req.user.id, id);
+  }
 
   @Post('not-interested')
   async saveNotInterested(@Request() req: AuthenticatedRequest, @Body() body: NotInterestedDto) {

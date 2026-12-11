@@ -176,6 +176,24 @@ export class AccountDeletionService {
         },
         { session }
       );
+      const personalReports = await db
+        .model('Report')
+        .find({ reporterId: id, targetId: { $nin: contentIds } })
+        .select('targetId')
+        .session(session)
+        .lean();
+      for (const report of personalReports)
+        await db
+          .model('ReportStats')
+          .updateOne(
+            { targetId: report.targetId, totalReports: { $gt: 0 } },
+            { $inc: { totalReports: -1 } },
+            { session }
+          );
+      // A moderation decision survives reporter deletion; only the count changes.
+      await db
+        .model('ReactionToggle')
+        .deleteMany({ $or: [{ user: id }, { quote: { $in: quoteIds } }] }, { session });
       await db
         .model('Report')
         .deleteMany({ $or: [{ reporterId: id }, { targetId: { $in: contentIds } }] }, { session });

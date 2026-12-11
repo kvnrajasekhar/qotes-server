@@ -12,9 +12,10 @@ const id = new Types.ObjectId().toString();
 
 function setup() {
   const session = {};
-  const quote = { _id: id, creator: new Types.ObjectId(creator) };
+  const quote = { _id: id, creator: new Types.ObjectId(creator), parentQuoteId: undefined as string | undefined };
+  const cleanup = { deleteMany: jest.fn(async (..._args: unknown[]) => ({})), distinct: jest.fn((..._args: unknown[]) => ({ session: async () => [] })) };
   const quotes = {
-    db: { transaction: jest.fn(async (fn: (session: object) => Promise<unknown>) => fn(session)) },
+    db: { model: () => cleanup, transaction: jest.fn(async (fn: (session: object) => Promise<unknown>) => fn(session)) },
     create: jest.fn(async (..._args: unknown[]) => [quote]),
     findById: jest.fn(async (..._args: unknown[]) => quote),
     find: jest.fn((..._args: unknown[]) => {
@@ -27,16 +28,18 @@ function setup() {
       };
       return query;
     }),
+    updateOne: jest.fn(async (..._args: unknown[]) => ({ matchedCount: 1 })),
+    updateMany: jest.fn(async (..._args: unknown[]) => ({})),
     countDocuments: jest.fn(async (..._args: unknown[]) => 0),
     deleteOne: jest.fn(async (..._args: unknown[]) => ({ deletedCount: 1 })),
   };
   const users = { updateOne: jest.fn(async (..._args: unknown[]) => ({ matchedCount: 1 })) };
   const cache = { warmUpQuoteCache: jest.fn() };
-  const invalidation = { emitQuoteCreated: jest.fn(), emitQuoteDeleted: jest.fn() };
+  const invalidation = { emitQuoteCreated: jest.fn(), emitQuoteDeleted: jest.fn(), emitQuoteUpdated: jest.fn() };
   const safety = { lockActiveUser: jest.fn(), blockedUserIds: async () => [] };
   const viewer = { serialize: async (rows: unknown[]) => rows };
   const service = new QuotesService(quotes as never, users as never, {} as never, cache as never, invalidation as never, safety as never, viewer as never);
-  return { service, quotes, users, invalidation, session };
+  return { service, quotes, users, invalidation, session, cleanup, quote };
 }
 
 describe('quote profile counter', () => {
@@ -116,5 +119,26 @@ describe('quote API integrity and pagination', () => {
     expect(() => rejectNearDuplicate('Small consistent actions can change the course of an ordinary day.', [previous])).toThrow('too similar');
     expect(() => rejectNearDuplicate('Small consistent actions can change the course of an ordinary week.', [previous])).toThrow('too similar');
     expect(() => rejectNearDuplicate('Patience is a practice that grows slowly.', [previous])).not.toThrow();
+  });
+});
+
+
+describe('quote cleanup consistency', () => {
+  it('cleans dependent data in the deletion transaction and decrements its parent echo count', async () => {
+    const { service, quotes, quote, cleanup, session, invalidation } = setup();
+    quote.parentQuoteId = new Types.ObjectId().toString();
+    await service.deleteQuote(id, creator);
+    expect(cleanup.deleteMany).toHaveBeenCalledWith({ quote: id }, { session });
+    expect(cleanup.deleteMany).toHaveBeenCalledWith({ quoteId: id }, { session });
+    expect(cleanup.deleteMany).toHaveBeenCalledWith({ type: 'QUOTE', targetId: id }, { session });
+    expect(quotes.updateOne).toHaveBeenCalledWith({ _id: quote.parentQuoteId, requotes: { $gt: 0 } }, { $inc: { requotes: -1 } }, { session });
+    expect(invalidation.emitQuoteUpdated).toHaveBeenCalledWith(quote.parentQuoteId);
+  });
+  it('does not report success if dependent cleanup fails', async () => {
+    const { service, cleanup, invalidation, users } = setup();
+    cleanup.deleteMany.mockRejectedValueOnce(new Error('cleanup failed'));
+    await expect(service.deleteQuote(id, creator)).rejects.toThrow('cleanup failed');
+    expect(invalidation.emitQuoteDeleted).not.toHaveBeenCalled();
+    expect(users.updateOne).not.toHaveBeenCalled();
   });
 });

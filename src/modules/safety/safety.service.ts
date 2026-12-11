@@ -1,3 +1,4 @@
+import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 import {
   BadRequestException,
   ConflictException,
@@ -68,6 +69,25 @@ export class SafetyService {
     if (targetId && userId !== targetId && (await this.isBlocked(userId, targetId, session))) {
       throw new ForbiddenException('Interaction blocked');
     }
+  }
+
+  async listBlocks(userId: string, cursor?: string) {
+    const rows = await this.blockModel
+      .find({ blocker: userId, ...buildQuoteCursorQuery(cursor) })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(21)
+      .populate({
+        path: 'blocked',
+        select: 'username avatarUrl',
+        transform: (doc: IUser | null, id: unknown) =>
+          doc ?? { _id: id, username: 'Unavailable account' },
+      })
+      .lean();
+    const { data, pagination } = processPaginatedResults(rows, 20, ['createdAt', '_id']);
+    return {
+      blocks: data.map(row => ({ _id: row._id, user: row.blocked, createdAt: row.createdAt })),
+      pagination,
+    };
   }
 
   async setBlock(blocker: string, targetId: string, blocked: boolean) {

@@ -46,7 +46,18 @@ export function buildCursorQuery(
 ): CursorQuery {
   if (!cursor) return {};
 
-  const decoded = decodeCursor(cursor);
+  let decoded: CursorData;
+  try {
+    decoded = decodeCursor(cursor);
+    if (field === '_id' && !isObjectIdOrHexString(decoded?._id)) throw new Error('Invalid ID');
+    if (
+      field === 'createdAt' &&
+      (typeof decoded?.createdAt !== 'string' || Number.isNaN(Date.parse(decoded.createdAt)))
+    )
+      throw new Error('Invalid timestamp');
+  } catch (cause) {
+    throw new BadRequestException('Invalid cursor', { cause });
+  }
   const value = decoded[field];
 
   if (direction === -1) {

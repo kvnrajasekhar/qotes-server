@@ -1,3 +1,4 @@
+import { CacheModule } from '../../infrastructure/cache/cache.module';
 import { SafetyModule } from '../safety/safety.module';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
@@ -12,6 +13,7 @@ import Quote, { QuoteSchema } from '../../models/quote.model';
 
 @Module({
   imports: [
+    CacheModule,
     SafetyModule,
     AuthModule,
     ThrottlerModule,

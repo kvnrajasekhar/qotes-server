@@ -1,3 +1,5 @@
+import { INotification } from '../../models/notification.model';
+import { writeActivity, publishActivity } from '../notifications/activity.util';
 import { SafetyService } from '../safety/safety.service';
 import { QuoteViewerService } from '../quotes/quote-viewer.service';
 import {
@@ -261,10 +263,14 @@ export class UsersService {
     targetId = targetId.toLowerCase();
     if (followerId === targetId) throw new BadRequestException('You cannot follow yourself.');
 
+    let event: INotification | undefined;
     const result = await this.followModel.db.transaction(async session => {
+      event = undefined;
       await this.safety.lockActiveUser(followerId, session);
       await this.safety.assertCanInteract(followerId, targetId, session);
-      if (!(await this.userModel.exists({ _id: targetId }).session(session))) {
+      if (
+        !(await this.userModel.exists({ _id: targetId, isBanned: { $ne: true } }).session(session))
+      ) {
         throw new NotFoundException('User not found');
       }
       const filter = { follower: followerId, following: targetId };
@@ -285,6 +291,22 @@ export class UsersService {
           { session, new: true, projection: { 'stats.followerCount': 1 } }
         )
         .lean();
+      if (delta === 1)
+        event = await writeActivity(this.followModel.db, session, {
+          recipient: targetId,
+          sender: followerId,
+          type: 'FOLLOW_USER',
+          message: 'Someone started following you',
+          referenceId: followerId,
+          referenceType: 'User',
+        });
+      else
+        await this.followModel.db
+          .model('Notification')
+          .deleteMany(
+            { recipient: targetId, sender: followerId, type: 'FOLLOW_USER' },
+            { session }
+          );
       return {
         followed: delta === 1,
         followerCount: target.stats.followerCount,
@@ -292,6 +314,7 @@ export class UsersService {
       };
     });
 
+    publishActivity(event);
     this.cacheInvalidation.emitFollowToggled(followerId, targetId);
     return {
       ...result,
@@ -347,6 +370,11 @@ export class UsersService {
     cursor?: string | null;
     limit?: number;
   }) {
+    if (!isObjectIdOrHexString(userId)) throw new BadRequestException('Invalid user ID');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50)
+      throw new BadRequestException('limit must be between 1 and 50');
+    if (currentUserId) await this.safety.assertCanInteract(currentUserId, userId);
+    const blocked = currentUserId ? await this.safety.blockedUserIds(currentUserId) : [];
     const query: FilterQuery<IFollow> = { following: userId };
     if (cursor) {
       Object.assign(query, buildCursorQuery(cursor, '_id', -1));
@@ -356,12 +384,16 @@ export class UsersService {
       .find(query)
       .sort({ _id: -1 })
       .limit(limit + 1)
-      .populate('follower', 'username firstName lastName avatarUrl bio stats')
+      .populate({
+        path: 'follower',
+        select: 'username firstName lastName avatarUrl bio stats',
+        match: { _id: { $nin: blocked }, isBanned: { $ne: true } },
+      })
       .lean();
 
     const { data, pagination } = processPaginatedResults(follows, limit, ['_id']);
 
-    const followerList = data.map(follow => follow.follower as unknown as IUser);
+    const followerList = data.map(follow => follow.follower as unknown as IUser).filter(Boolean);
     const followerIds = followerList.map(follower => String(follower._id));
 
     const followingStatus = currentUserId
@@ -378,7 +410,7 @@ export class UsersService {
 
     return {
       users: followerList.map(user => ({
-        ...user.toObject?.(),
+        ...user,
         isFollowing: followingSet.has(user._id.toString()),
       })),
       pagination,
@@ -396,6 +428,11 @@ export class UsersService {
     cursor?: string | null;
     limit?: number;
   }) {
+    if (!isObjectIdOrHexString(userId)) throw new BadRequestException('Invalid user ID');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50)
+      throw new BadRequestException('limit must be between 1 and 50');
+    if (currentUserId) await this.safety.assertCanInteract(currentUserId, userId);
+    const blocked = currentUserId ? await this.safety.blockedUserIds(currentUserId) : [];
     const query: FilterQuery<IFollow> = { follower: userId };
     if (cursor) {
       Object.assign(query, buildCursorQuery(cursor, '_id', -1));
@@ -405,12 +442,16 @@ export class UsersService {
       .find(query)
       .sort({ _id: -1 })
       .limit(limit + 1)
-      .populate('following', 'username firstName lastName avatarUrl bio stats')
+      .populate({
+        path: 'following',
+        select: 'username firstName lastName avatarUrl bio stats',
+        match: { _id: { $nin: blocked }, isBanned: { $ne: true } },
+      })
       .lean();
 
     const { data, pagination } = processPaginatedResults(follows, limit, ['_id']);
 
-    const followingList = data.map(follow => follow.following as unknown as IUser);
+    const followingList = data.map(follow => follow.following as unknown as IUser).filter(Boolean);
     const followingIds = followingList.map(following => String(following._id));
 
     const followedByStatus = currentUserId
@@ -427,7 +468,7 @@ export class UsersService {
 
     return {
       following: followingList.map(user => ({
-        ...user.toObject?.(),
+        ...user,
         followsYou: followedBySet.has(user._id.toString()),
       })),
       pagination,
