@@ -1,3 +1,4 @@
+import { connectToDatabase } from '../config/database';
 import dotenv from 'dotenv';
 import { Job, Worker } from 'bullmq';
 import { redis } from '../shared/utils/redis.utils';
@@ -15,6 +16,7 @@ const queueName = 'scheduled-cron-queue';
 const worker = new Worker(
   queueName,
   async (job: Job<Record<string, unknown>>) => {
+    await connectToDatabase();
     logger.info('Running scheduled job', {
       queue: queueName,
       jobId: job.id,
