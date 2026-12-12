@@ -1,10 +1,58 @@
+import { unavailableUserIds } from '../safety/visibility.util';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import Collection, { ICollection } from '../../models/collections.model';
 import CollectionItem, { ICollectionItem } from '../../models/collectionItem.model';
-import Reaction, { IReaction, REACTION_TYPES } from '../../models/reaction.model';
+import Reaction, { IReaction, REACTION_TYPES, ReactionType } from '../../models/reaction.model';
 import { IQuote } from '../../models/quote.model';
+
+interface ViewerQuote {
+  _id: unknown;
+  reactions?: Map<string, number> | Record<string, number>;
+  imageUrl?: unknown;
+  isRequote?: boolean;
+  parentQuoteId?: unknown;
+  isHiddenBySystem?: boolean;
+  parent?: unknown;
+  parentQuote?: unknown;
+}
+
+interface PublicQuoteCreator {
+  _id: Types.ObjectId;
+  username: string;
+  firstName?: string;
+  lastName?: string;
+  avatarUrl?: string;
+}
+type ParentQuote = ViewerQuote &
+  Pick<
+    IQuote,
+    | 'text'
+    | 'author'
+    | 'category'
+    | 'hashtags'
+    | 'likes'
+    | 'saves'
+    | 'requotes'
+    | 'commentsCount'
+    | 'createdAt'
+  > & { creator?: PublicQuoteCreator | null };
+type DecoratedQuote<Row extends ViewerQuote> = Omit<
+  Row,
+  'imageUrl' | 'parent' | 'parentQuote' | 'reactions'
+> & {
+  reactions: Record<string, number>;
+  userReaction: ReactionType | null;
+  isSaved: boolean;
+  echoId: string | null;
+};
+export type QuoteResponse<Row extends ViewerQuote> = DecoratedQuote<Row> & {
+  parent?: DecoratedQuote<ParentQuote> | null;
+  parentUnavailable?: boolean;
+};
+
+const MAX_ECHO_DEPTH = 20;
 
 @Injectable()
 export class QuoteViewerService {
@@ -15,15 +63,70 @@ export class QuoteViewerService {
     @InjectModel(CollectionItem.modelName) private readonly items: Model<ICollectionItem>
   ) {}
 
-  async serialize<
-    T extends {
-      _id: unknown;
-      reactions?: Map<string, number> | Record<string, number>;
-      imageUrl?: unknown;
-    },
-  >(quotes: T[], viewerId?: string) {
+  private async echoParents(rows: ViewerQuote[], viewerId?: string) {
+    const parents = new Map<string, ParentQuote>();
+    let pending = rows
+      .filter(row => row.isRequote && row.parentQuoteId)
+      .map(row => String(row.parentQuoteId));
+    if (!pending.length) return parents;
+    const excluded = await unavailableUserIds(this.quotes.db, viewerId);
+    const attempted = new Set<string>();
+    // shortcut: legacy chains beyond 20 ancestors are unavailable; normalize those chains before raising the limit.
+    for (let depth = 0; pending.length && depth < MAX_ECHO_DEPTH; depth++) {
+      const ids = [...new Set(pending)].filter(id => !attempted.has(id));
+      if (!ids.length) break;
+      ids.forEach(id => attempted.add(id));
+      const found = await this.quotes
+        .find({
+          _id: { $in: ids },
+          isHiddenBySystem: { $ne: true },
+          creator: { $nin: excluded },
+        })
+        .populate<{ creator: PublicQuoteCreator | null }>(
+          'creator',
+          'username firstName lastName avatarUrl'
+        )
+        .lean();
+      pending = [];
+      for (const parent of found) {
+        parents.set(String(parent._id), parent);
+        if (parent.isRequote && parent.parentQuoteId) pending.push(String(parent.parentQuoteId));
+      }
+    }
+    return parents;
+  }
+
+  async serialize<T extends ViewerQuote>(
+    quotes: T[],
+    viewerId?: string
+  ): Promise<QuoteResponse<T>[]> {
     if (!quotes.length) return [];
-    const ids = quotes.map(quote => quote._id);
+    const parents = await this.echoParents(quotes, viewerId);
+    const originalFor = (quote: ViewerQuote): ParentQuote | null => {
+      const seen = new Set<string>([String(quote._id)]);
+      let current: ViewerQuote = quote;
+      while (current.isRequote) {
+        const id = String(current.parentQuoteId ?? '');
+        if (seen.has(id)) return null;
+        seen.add(id);
+        const parent = parents.get(id);
+        if (!parent) return null;
+        if (!parent.isRequote) return parent;
+        current = parent;
+      }
+      return null;
+    };
+    const originals = new Map(
+      quotes.filter(row => row.isRequote).map(row => [String(row._id), originalFor(row)])
+    );
+    const ids = [
+      ...new Map(
+        [...quotes, ...[...originals.values()].filter(Boolean)].map(row => [
+          String(row._id),
+          row._id,
+        ])
+      ).values(),
+    ];
     const [reactions, bookmarks, echoes] = viewerId
       ? await Promise.all([
           this.reactions
@@ -57,7 +160,13 @@ export class QuoteViewerService {
     const saved = new Set(bookmarks.map(String));
     const echoByQuote = new Map(echoes.map(row => [String(row.parentQuoteId), String(row._id)]));
 
-    return quotes.map(({ imageUrl: _legacyImage, reactions: counts, ...quote }) => {
+    const decorate = <Row extends ViewerQuote>({
+      imageUrl: _legacyImage,
+      parent: _parent,
+      parentQuote: _parentQuote,
+      reactions: counts,
+      ...quote
+    }: Row) => {
       const id = String(quote._id);
       const reaction = reactionByQuote.get(id);
       return {
@@ -71,6 +180,15 @@ export class QuoteViewerService {
         userReaction: reaction && REACTION_TYPES.includes(reaction) ? reaction : null,
         isSaved: saved.has(id),
         echoId: echoByQuote.get(id) ?? null,
+      };
+    };
+    return quotes.map(quote => {
+      if (!quote.isRequote) return decorate(quote);
+      const original = originals.get(String(quote._id));
+      return {
+        ...decorate(quote),
+        parent: original ? decorate(original) : null,
+        parentUnavailable: !original,
       };
     });
   }
