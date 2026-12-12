@@ -1829,3 +1829,51 @@ since reconciliation writes every quote and comment. Restart API/cache instances
 cached quote counters predate reconciliation. The script does not delete comments or convert requotes.
 Quote searches beginning with `#` browse that exact hashtag, accepting stored tags with or without
 the prefix. For example, `GET /search?q=%23wisdom&type=quotes` lists quotes tagged `wisdom`.
+
+## 14. Activity and safety settings
+
+All routes below require Bearer authentication. They use the standard response envelope.
+Activity is a persisted in-app inbox; it does not require an open socket.
+
+| Method | Path                                    | Data / behavior                                                                               |
+| ------ | --------------------------------------- | --------------------------------------------------------------------------------------------- |
+| GET    | `/notification?cursor&limit&unreadOnly` | `{ notifications, pagination }`; limit 1–50, default 20; unreadOnly is `true` or `false`      |
+| GET    | `/notification/unread-count`            | `{ unreadCount }`, excluding deleted and bidirectionally blocked senders                      |
+| PATCH  | `/notification/:id/read`                | Mark an owned, undeleted notice read                                                          |
+| POST   | `/notification/read-all`                | `{ modifiedCount }`; mark all owned notices read                                              |
+| DELETE | `/notification/:id`                     | Soft-dismiss an owned notice; updates the unread count                                        |
+| GET    | `/safety/blocks?cursor`                 | `{ blocks: [{ _id, user: { _id, username, avatarUrl? }, createdAt }], pagination }`           |
+| DELETE | `/safety/block/:userId`                 | `{ blocked: false }`; idempotent unblock, without restoring follow relationships              |
+| GET    | `/preferences/not-interested?cursor`    | `{ preferences: [{ _id, type, targetId, reason, label, createdAt, updatedAt }], pagination }` |
+| DELETE | `/preferences/not-interested/:id`       | `{ removed: true }`; idempotently remove only the caller's exclusion                          |
+
+All three lists order by descending `createdAt, _id`, with opaque compound cursors.
+Safety lists return 20 rows per page. Malformed IDs/cursors return 400.
+An exclusion type is `QUOTE`, `AUTHOR`, or `TAG`; legacy input `USER` maps to `AUTHOR`.
+Exclusion IDs identify the preference to delete; blocked account IDs identify the user to unblock.
+Preference saves validate and lock the active caller and existing quote/account target in a transaction.
+
+Activity fields are `_id, sender, type, message, referenceId?, referenceType?, metadata,
+isRead, isDeleted, createdAt, updatedAt`. Populated senders expose only public identity fields;
+a missing sender is permitted when rendering an existing notice.
+Types retain their existing wire names: `LIKE_QUOTE` (all five reactions),
+`COMMENT_QUOTE`, `REPLY_COMMENT`, `FOLLOW_USER`, `REQUOTE_QUOTE`, `MENTION_USER`, `SYSTEM`.
+For comment/reply notices, `metadata.quoteId` is the navigation target.
+Quote references navigate to the quote; follow references navigate to the sender's profile.
+The current client polls the inbox/badge every 30 seconds and refreshes after read/dismiss operations.
+Socket delivery is best effort after commit; cross-process socket fan-out and device push are outside this implementation.
+
+Set `NOTIFICATIONS_ENABLED=true` to produce Activity events (the example environment enables it).
+Follow/reaction/echo/mention events commit with their originating action; self events are skipped.
+Reaction intent replay does not produce another notice. Changing a reaction replaces its prior notice;
+removing a reaction or unfollowing removes the corresponding obsolete notice.
+The inbox and unread count apply the same bidirectional block filter.
+
+Quote deletion transactionally removes its comments, reactions/replay records, bookmarks,
+content exclusions, reports/statistics and related Activity records, and decrements the parent echo count.
+Dependent echoes remain hidden, with affected caches invalidated.
+Account deletion also removes reaction replay records and decrements report totals for surviving targets.
+Existing moderation decisions remain in force after a reporter deletes their account.
+Follower/following lists preserve public lean user fields and omit missing, banned or blocked members.
+Standalone notification, scheduled and content-sync workers connect to MongoDB before processing jobs.
+MongoDB transactions require a replica set. These changes do not rewrite existing production data.
