@@ -1,3 +1,4 @@
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import {
   Controller,
   NotFoundException,
@@ -22,11 +23,12 @@ import { CreateQuoteDto, UpdateQuoteDto } from './quotes.dto';
 
 @Controller('quote')
 @UseInterceptors(ResponseInterceptor)
-@UseGuards(AuthGuard, ThrottlerGuard)
+@UseGuards(ThrottlerGuard)
 export class QuotesController {
   constructor(private quotesService: QuotesService) {}
 
   @Post()
+  @UseGuards(AuthGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async createQuote(@Request() req: AuthenticatedRequest, @Body() body: CreateQuoteDto) {
     const {
@@ -59,6 +61,7 @@ export class QuotesController {
   }
 
   @Get('me')
+  @UseGuards(AuthGuard)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async getQuotesByUser(
     @Request() req: AuthenticatedRequest,
@@ -82,9 +85,10 @@ export class QuotesController {
   }
 
   @Get(':id')
+  @UseGuards(OptionalJwtAuthGuard)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async getQuoteById(@Param('id') quoteId: string, @Request() req: AuthenticatedRequest) {
-    const quote = await this.quotesService.getQuoteById(quoteId, req.user.userId);
+    const quote = await this.quotesService.getQuoteById(quoteId, req.user?.userId);
     if (!quote) {
       throw new NotFoundException('Quote not found');
     }
@@ -97,12 +101,13 @@ export class QuotesController {
   }
 
   @Get()
+  @UseGuards(OptionalJwtAuthGuard)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async getAllQuotes(
     @Request() req: AuthenticatedRequest,
     @Query() { cursor, limit }: CursorPageDto
   ) {
-    const quotes = await this.quotesService.getAllQuotes(req.user.userId, cursor, limit);
+    const quotes = await this.quotesService.getAllQuotes(req.user?.userId, cursor, limit);
     return {
       success: true,
       statusCode: 200,
@@ -112,6 +117,7 @@ export class QuotesController {
   }
 
   @Patch(':id')
+  @UseGuards(AuthGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async updateQuote(
     @Request() req: AuthenticatedRequest,
@@ -128,6 +134,7 @@ export class QuotesController {
   }
 
   @Delete(':id')
+  @UseGuards(AuthGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async deleteQuote(@Param('id') quoteId: string, @Request() req: AuthenticatedRequest) {
     const deletedQuote = await this.quotesService.deleteQuote(quoteId, req.user.userId);

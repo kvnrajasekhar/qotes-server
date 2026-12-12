@@ -104,6 +104,30 @@ describe('AppModule route wiring', () => {
     expect(connection.models.model).toBeUndefined();
   });
 
+  it('allows guest public reads, rejects invalid bearer tokens, and protects private reads and writes', async () => {
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    const id = '507f1f77bcf86cd799439011';
+    const page = { quotes: [], pagination: { cursor: null, hasMore: false } };
+    const feeds = jest.spyOn(app.get(FeedsService), 'getGlobalFeed').mockResolvedValue(page);
+    const userFeed = jest.spyOn(app.get(FeedsService), 'getUserQuotes').mockResolvedValue(page);
+    const quote = jest.spyOn(app.get(QuotesService), 'getQuoteById').mockResolvedValue({ _id: id, text: 'A public quote' } as never);
+    const all = jest.spyOn(app.get(QuotesService), 'getAllQuotes').mockResolvedValue({ ...page, pagination: { ...page.pagination, total: 0 } });
+    const base = await app.getUrl();
+    try {
+      for (const path of ['/feed', '/feed/global', '/feed/q/' + id, '/quote/' + id, '/quote'])
+        expect((await fetch(base + path)).status).toBe(200);
+      expect(feeds).toHaveBeenCalledWith(expect.objectContaining({ userId: undefined }));
+      expect(userFeed).toHaveBeenCalledWith(expect.objectContaining({ targetUserId: id, viewerId: undefined }));
+      expect(quote).toHaveBeenCalledWith(id, undefined);
+      for (const path of ['/feed/following', '/feed/discover', '/quote/me'])
+        expect((await fetch(base + path)).status).toBe(401);
+      for (const [path, method] of [['/quote', 'POST'], ['/quote/' + id, 'PATCH'], ['/quote/' + id, 'DELETE']])
+        expect((await fetch(base + path, { method })).status).toBe(401);
+      for (const path of ['/feed', '/quote/' + id])
+        expect((await fetch(base + path, { headers: { Authorization: 'Bearer invalid' } })).status).toBe(401);
+    } finally { [feeds, userFeed, quote, all].forEach(spy => spy.mockRestore()); }
+  });
+
   it('validates search and comment HTTP contracts and allows public reads', async () => {
     jest.mocked(redis.eval).mockResolvedValue([1, 59999]);
     const base = await app.getUrl();
@@ -220,17 +244,17 @@ describe('AppModule route wiring', () => {
     });
     const base = await app.getUrl();
     const write = (path: string, body: unknown, method = 'POST') => fetch(base + path, {
-      method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
+      method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test' },
     });
     try {
       for (const path of ['/feed', '/feed/global']) {
-        expect((await fetch(base + path + '?limit=50&category=Wisdom')).status).toBe(200);
+        expect((await fetch(base + path + '?limit=50&category=Wisdom', { headers: { Authorization: 'Bearer test' } })).status).toBe(200);
       }
       expect(feeds).toHaveBeenCalledWith(expect.objectContaining({ limit: 50, category: 'Wisdom' }));
       for (const limit of ['51', '0', '1.5']) {
         expect((await fetch(base + '/feed/global?limit=' + limit)).status).toBe(400);
       }
-      expect((await fetch(base + '/quote?limit=100&cursor=next')).status).toBe(200);
+      expect((await fetch(base + '/quote?limit=100&cursor=next', { headers: { Authorization: 'Bearer test' } })).status).toBe(200);
       expect(quotes).toHaveBeenCalledWith(userId, 'next', 100);
       expect((await write('/quote', { text: 'too short' })).status).toBe(400);
       expect((await write('/quote', { text: 'a'.repeat(501) })).status).toBe(400);

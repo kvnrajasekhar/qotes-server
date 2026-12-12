@@ -1,3 +1,4 @@
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { Controller, UseInterceptors, Get, Param, Query, UseGuards, Request } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { FeedPageDto } from '../../shared/validation/cursor-page.dto';
@@ -8,18 +9,19 @@ import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-requ
 
 @Controller('feed')
 @UseInterceptors(ResponseInterceptor)
-@UseGuards(AuthGuard, ThrottlerGuard)
+@UseGuards(ThrottlerGuard)
 @Throttle({ default: { limit: 30, ttl: 60000 } })
 export class FeedsController {
   constructor(private feedsService: FeedsService) {}
 
   @Get(['global', ''])
+  @UseGuards(OptionalJwtAuthGuard)
   async getGlobalFeed(
     @Request() req: AuthenticatedRequest,
     @Query() { cursor, limit, category }: FeedPageDto
   ) {
     const result = await this.feedsService.getGlobalFeed({
-      userId: req.user.userId,
+      userId: req.user?.userId,
       cursor: cursor || null,
       limit,
       category,
@@ -33,6 +35,7 @@ export class FeedsController {
   }
 
   @Get('following')
+  @UseGuards(AuthGuard)
   async getFollowingFeed(
     @Request() req: AuthenticatedRequest,
     @Query() { cursor, limit, category }: FeedPageDto
@@ -52,6 +55,7 @@ export class FeedsController {
   }
 
   @Get('discover')
+  @UseGuards(AuthGuard)
   async getDiscoverFeed(
     @Request() req: AuthenticatedRequest,
     @Query() { cursor, limit, category }: FeedPageDto
@@ -71,6 +75,7 @@ export class FeedsController {
   }
 
   @Get('q/:targetuserId')
+  @UseGuards(OptionalJwtAuthGuard)
   async getUserQuotes(
     @Request() req: AuthenticatedRequest,
     @Param('targetuserId') targetuserId: string,
@@ -78,7 +83,7 @@ export class FeedsController {
   ) {
     const result = await this.feedsService.getUserQuotes({
       targetUserId: targetuserId,
-      viewerId: req.user.userId,
+      viewerId: req.user?.userId,
       cursor: cursor || null,
       limit,
       category,
