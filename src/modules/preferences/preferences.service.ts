@@ -1,3 +1,4 @@
+import { unavailableUserIds } from '../safety/visibility.util';
 import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 import {
   Injectable,
@@ -27,9 +28,11 @@ export class PreferencesService {
       .limit(21)
       .lean();
     const { data, pagination } = processPaginatedResults(rows, 20, ['createdAt', '_id']);
+    const unavailable = await unavailableUserIds(this.preferenceModel.db, userId);
     const authors = await this.preferenceModel.db
       .model('User')
       .find({
+        isBanned: { $ne: true },
         _id: {
           $in: data
             .filter(row => row.type === 'AUTHOR' && isObjectIdOrHexString(row.targetId))
@@ -41,6 +44,8 @@ export class PreferencesService {
     const quotes = await this.preferenceModel.db
       .model('Quote')
       .find({
+        isHiddenBySystem: { $ne: true },
+        creator: { $nin: unavailable },
         _id: {
           $in: data
             .filter(row => row.type === 'QUOTE' && isObjectIdOrHexString(row.targetId))

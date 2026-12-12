@@ -77,7 +77,7 @@ export class UsersService {
 
   async getUserByUsername(username: string, viewerId?: string) {
     const user = await this.userModel
-      .findOne({ username })
+      .findOne({ username, isBanned: { $ne: true } })
       .select('username firstName lastName bio avatarUrl stats createdAt')
       .lean();
     if (!user) throw new NotFoundException('User not found');
@@ -199,13 +199,13 @@ export class UsersService {
   }) {
     if (!userId) {
       return await this.userModel
-        .find({})
+        .find({ isBanned: { $ne: true } })
         .sort({ 'stats.followerCount': -1, createdAt: -1 })
         .limit(limit)
         .select('username firstName lastName avatarUrl bio stats isBanned');
     }
 
-    const blocked = await this.safety.blockedUserIds(userId);
+    const blocked = await this.safety.unavailableUserIds(userId);
     const loadSuggestions = async () => {
       const followed = await this.followModel.find({ follower: userId }).select('following').lean();
 
@@ -229,7 +229,6 @@ export class UsersService {
           },
         },
         { $sort: { mutualCount: -1 } },
-        { $limit: limit },
         {
           $lookup: {
             from: 'users',
@@ -239,6 +238,8 @@ export class UsersService {
           },
         },
         { $unwind: '$user' },
+        { $match: { 'user.isBanned': { $ne: true } } },
+        { $limit: limit },
         {
           $project: {
             _id: '$user._id',
@@ -253,9 +254,11 @@ export class UsersService {
 
       return suggestions;
     };
-    return blocked.length
-      ? loadSuggestions()
-      : this.userCache.getSuggestedUsers(userId, loadSuggestions);
+    const rows = blocked.length
+      ? await loadSuggestions()
+      : await this.userCache.getSuggestedUsers(userId, loadSuggestions);
+    const excluded = new Set(blocked.map(String));
+    return rows.filter(row => !excluded.has(String(row._id)));
   }
 
   async toggleFollow(followerId: string, targetId: string) {
@@ -334,6 +337,8 @@ export class UsersService {
     limit?: number;
   }) {
     if (!isObjectIdOrHexString(userId)) throw new BadRequestException('Invalid user ID');
+    if (!(await this.userModel.exists({ _id: userId, isBanned: { $ne: true } })))
+      throw new NotFoundException('User not found');
     await this.safety.assertCanInteract(viewerId, userId);
     const query: FilterQuery<IQuote> = {
       creator: userId,
@@ -349,6 +354,7 @@ export class UsersService {
       .find(query)
       .sort({ _id: -1 })
       .limit(limit + 1)
+      .populate('creator', 'username firstName lastName avatarUrl')
       .lean();
 
     const { data, pagination } = processPaginatedResults(quotes, limit, ['_id']);
@@ -373,8 +379,10 @@ export class UsersService {
     if (!isObjectIdOrHexString(userId)) throw new BadRequestException('Invalid user ID');
     if (!Number.isInteger(limit) || limit < 1 || limit > 50)
       throw new BadRequestException('limit must be between 1 and 50');
+    if (!(await this.userModel.exists({ _id: userId, isBanned: { $ne: true } })))
+      throw new NotFoundException('User not found');
     if (currentUserId) await this.safety.assertCanInteract(currentUserId, userId);
-    const blocked = currentUserId ? await this.safety.blockedUserIds(currentUserId) : [];
+    const blocked = currentUserId ? await this.safety.unavailableUserIds(currentUserId) : [];
     const query: FilterQuery<IFollow> = { following: userId };
     if (cursor) {
       Object.assign(query, buildCursorQuery(cursor, '_id', -1));
@@ -431,8 +439,10 @@ export class UsersService {
     if (!isObjectIdOrHexString(userId)) throw new BadRequestException('Invalid user ID');
     if (!Number.isInteger(limit) || limit < 1 || limit > 50)
       throw new BadRequestException('limit must be between 1 and 50');
+    if (!(await this.userModel.exists({ _id: userId, isBanned: { $ne: true } })))
+      throw new NotFoundException('User not found');
     if (currentUserId) await this.safety.assertCanInteract(currentUserId, userId);
-    const blocked = currentUserId ? await this.safety.blockedUserIds(currentUserId) : [];
+    const blocked = currentUserId ? await this.safety.unavailableUserIds(currentUserId) : [];
     const query: FilterQuery<IFollow> = { follower: userId };
     if (cursor) {
       Object.assign(query, buildCursorQuery(cursor, '_id', -1));

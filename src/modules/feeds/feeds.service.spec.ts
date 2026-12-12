@@ -19,7 +19,7 @@ describe('personalized feeds', () => {
     };
     const quotes = { find: jest.fn((..._args: unknown[]) => query) };
     const follows = { find: () => ({ select: () => ({ lean: async () => [{ following: follow }] }) }) };
-    const safety = { blockedUserIds: async () => [blocked] };
+    const safety = { unavailableUserIds: async () => [blocked] };
     const viewer = { serialize: async (rows: unknown[]) => rows };
     const profile = { categories: ['Business'], hashtags: ['#news'], authors: [hiddenCreator, 'Jane Doe'] };
     const users = { findById: () => ({ select: () => ({ lean: async () => ({ preferences: profile }) }) }) };

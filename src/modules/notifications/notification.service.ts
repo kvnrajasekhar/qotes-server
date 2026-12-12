@@ -1,3 +1,4 @@
+import { unavailableUserIds } from '../safety/visibility.util';
 import Notification, { INotification } from '../../models/notification.model';
 import { NOTIFICATION_CONFIG } from './notification.constants';
 import { getIO } from './notification.socket';
@@ -60,6 +61,9 @@ const sendRealtimeNotification = async (recipientId: string, notification: INoti
       return false;
     }
 
+    const excluded = new Set((await unavailableUserIds(Notification.db, recipientId)).map(String));
+    if (excluded.has(String(notification.sender)) || excluded.has(recipientId)) return false;
+
     const userSocketMap = getUserSocketMap();
     const socketIds = userSocketMap.get(recipientId);
 
@@ -121,6 +125,7 @@ const getNotifications = async (
 
     const query: Record<string, unknown> = {
       recipient: userId,
+      sender: { $nin: await unavailableUserIds(Notification.db, userId) },
       isDeleted: false,
     };
 
@@ -206,6 +211,7 @@ const getUnreadCount = async (userId: string): Promise<number> => {
   try {
     const count = await Notification.countDocuments({
       recipient: userId,
+      sender: { $nin: await unavailableUserIds(Notification.db, userId) },
       isRead: false,
       isDeleted: false,
     });

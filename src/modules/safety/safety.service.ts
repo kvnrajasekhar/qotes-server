@@ -1,3 +1,4 @@
+import { unavailableUserIds } from './visibility.util';
 import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 import {
   BadRequestException,
@@ -52,6 +53,10 @@ export class SafetyService {
     return blocks.map(block => (String(block.blocker) === userId ? block.blocked : block.blocker));
   }
 
+  async unavailableUserIds(viewerId?: string | null, session?: ClientSession) {
+    return unavailableUserIds(this.userModel.db, viewerId, session);
+  }
+
   async isBlocked(userId: string, targetId: string, session?: ClientSession) {
     return Boolean(
       await this.blockModel
@@ -79,6 +84,7 @@ export class SafetyService {
       .populate({
         path: 'blocked',
         select: 'username avatarUrl',
+        match: { isBanned: { $ne: true } },
         transform: (doc: IUser | null, id: unknown) =>
           doc ?? { _id: id, username: 'Unavailable account' },
       })

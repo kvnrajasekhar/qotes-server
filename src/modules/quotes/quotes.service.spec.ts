@@ -13,16 +13,20 @@ const id = new Types.ObjectId().toString();
 function setup() {
   const session = {};
   const quote = { _id: id, creator: new Types.ObjectId(creator), parentQuoteId: undefined as string | undefined };
+  Object.assign(quote, { toObject: () => ({ _id: quote._id, creator: quote.creator, parentQuoteId: quote.parentQuoteId }) });
   const cleanup = { deleteMany: jest.fn(async (..._args: unknown[]) => ({})), distinct: jest.fn((..._args: unknown[]) => ({ session: async () => [] })) };
   const quotes = {
     db: { model: () => cleanup, transaction: jest.fn(async (fn: (session: object) => Promise<unknown>) => fn(session)) },
     create: jest.fn(async (..._args: unknown[]) => [quote]),
+    populate: jest.fn(async (row: unknown, _options: unknown) => row),
     findById: jest.fn(async (..._args: unknown[]) => quote),
+    findOneAndUpdate: jest.fn(async (..._args: unknown[]) => quote),
     find: jest.fn((..._args: unknown[]) => {
       const query = {
         sort: () => query,
         limit: () => query,
         select: () => query,
+        populate: () => query,
         session: () => query,
         lean: async (): Promise<unknown[]> => [],
       };
@@ -36,10 +40,10 @@ function setup() {
   const users = { updateOne: jest.fn(async (..._args: unknown[]) => ({ matchedCount: 1 })) };
   const cache = { warmUpQuoteCache: jest.fn() };
   const invalidation = { emitQuoteCreated: jest.fn(), emitQuoteDeleted: jest.fn(), emitQuoteUpdated: jest.fn() };
-  const safety = { lockActiveUser: jest.fn(), blockedUserIds: async () => [] };
-  const viewer = { serialize: async (rows: unknown[]) => rows };
+  const safety = { lockActiveUser: jest.fn(), unavailableUserIds: async () => [] };
+  const viewer = { serialize: jest.fn(async (rows: unknown[], _viewerId?: string) => rows) };
   const service = new QuotesService(quotes as never, users as never, {} as never, cache as never, invalidation as never, safety as never, viewer as never);
-  return { service, quotes, users, invalidation, session, cleanup, quote };
+  return { service, quotes, users, invalidation, session, cleanup, quote, viewer };
 }
 
 describe('quote profile counter', () => {
@@ -85,7 +89,7 @@ describe('quote API integrity and pagination', () => {
     const createdAt = new Date('2026-01-01T00:00:00Z');
     const secondId = new Types.ObjectId().toString();
     quotes.find.mockImplementationOnce(() => {
-      const query = { sort: () => query, limit: () => query, select: () => query,
+      const query = { sort: () => query, limit: () => query, select: () => query, populate: () => query,
         session: () => query, lean: async () => [{ _id: id, createdAt }, { _id: secondId, createdAt }] };
       return query;
     });
@@ -140,5 +144,20 @@ describe('quote cleanup consistency', () => {
     await expect(service.deleteQuote(id, creator)).rejects.toThrow('cleanup failed');
     expect(invalidation.emitQuoteDeleted).not.toHaveBeenCalled();
     expect(users.updateOne).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('quote mutation response wiring', () => {
+  it('populates only public creator fields and serializes create and update responses with viewer state', async () => {
+    const { service, quotes, quote, viewer } = setup();
+    await service.createQuote({ creator, text: 'A valid original quote' });
+    expect(quotes.populate).toHaveBeenCalledWith(expect.any(Object), { path: 'creator', select: 'username firstName lastName avatarUrl' });
+    expect(viewer.serialize).toHaveBeenCalledWith(expect.any(Array), creator);
+    quotes.findById.mockReturnValue({ session: async () => quote } as never);
+    await service.updateQuote(id, creator, { author: 'Updated attribution' });
+    expect(viewer.serialize).toHaveBeenCalledTimes(2);
+    await service.getQuotesByUser({ userId: creator });
+    expect(viewer.serialize).toHaveBeenCalledTimes(3);
   });
 });

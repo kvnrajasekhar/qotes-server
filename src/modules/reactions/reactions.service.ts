@@ -83,6 +83,7 @@ export class ReactionsService {
           .findOne({
             _id: quoteObjectId,
             isHiddenBySystem: { $ne: true },
+            creator: { $nin: await this.safety.unavailableUserIds(userId, session) },
           })
           .select('creator')
           .session(session)
@@ -275,7 +276,7 @@ export class ReactionsService {
       quote: quoteObjectId,
       type: { $in: REACTION_TYPES },
     };
-    if (viewerId) baseQuery.user = { $nin: await this.safety.blockedUserIds(viewerId) };
+    baseQuery.user = { $nin: await this.safety.unavailableUserIds(viewerId) };
     if (type) {
       baseQuery.type = type;
     }
@@ -310,7 +311,6 @@ export class ReactionsService {
       this.reactionModel.aggregate<ReactionUserRow>([
         { $match: query },
         { $sort: { createdAt: -1, _id: -1 } },
-        { $limit: limit + 1 },
         {
           $lookup: {
             from: 'users',
@@ -320,6 +320,8 @@ export class ReactionsService {
           },
         },
         { $unwind: '$user' },
+        { $match: { 'user.isBanned': { $ne: true } } },
+        { $limit: limit + 1 },
         {
           $project: {
             _id: 1,
@@ -371,7 +373,7 @@ export class ReactionsService {
   }
 
   private async ensureQuoteExists(quoteId: Types.ObjectId, viewerId?: string) {
-    const blocked = viewerId ? await this.safety.blockedUserIds(viewerId) : [];
+    const blocked = await this.safety.unavailableUserIds(viewerId);
     const quote = await this.quoteModel.exists({
       _id: quoteId,
       isHiddenBySystem: { $ne: true },

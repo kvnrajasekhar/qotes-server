@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, isObjectIdOrHexString, Model, Types } from 'mongoose';
 
@@ -49,7 +49,9 @@ export class FeedsService {
     category?: string;
   }) {
     const page = buildQuoteCursorQuery(cursor);
-    const filters = userId ? await this.personalFilters(userId) : {};
+    const filters = userId
+      ? await this.personalFilters(userId)
+      : { creator: { $nin: await this.safety.unavailableUserIds() } };
     const query = { isHiddenBySystem: { $ne: true }, ...filters, ...page };
     applyCategory(query, category);
 
@@ -128,6 +130,8 @@ export class FeedsService {
     category?: string;
   }) {
     if (!isObjectIdOrHexString(targetUserId)) throw new BadRequestException('Invalid user ID');
+    if (!(await this.users.exists({ _id: targetUserId, isBanned: { $ne: true } })))
+      throw new NotFoundException('User not found');
     if (viewerId && (await this.safety.isBlocked(viewerId, targetUserId))) {
       return { quotes: [], pagination: { cursor: null, hasMore: false }, isBlocked: true };
     }
@@ -169,6 +173,7 @@ export class FeedsService {
     const query: FilterQuery<IQuote> = {
       isHiddenBySystem: { $ne: true },
       ...buildQuoteCursorQuery(cursor),
+      ...(!userId && { creator: { $nin: await this.safety.unavailableUserIds() } }),
     };
 
     if (userId) {
@@ -204,7 +209,7 @@ export class FeedsService {
 
   private async personalFilters(userId: string) {
     const [blocked, signals, user] = await Promise.all([
-      this.safety.blockedUserIds(userId),
+      this.safety.unavailableUserIds(userId),
       this.preferenceModel.find({ userId }).lean(),
       this.users.findById(userId).select('preferences').lean(),
     ]);

@@ -95,7 +95,7 @@ export class CollectionsService {
     }
 
     const collection = await this.resolveCollection(owner, id);
-    const blocked = await this.safety.blockedUserIds(owner);
+    const blocked = await this.safety.unavailableUserIds(owner);
     match.collectionId = collection._id;
     const rows = await this.items.aggregate<{ _id: Types.ObjectId; addedAt: Date; quote: IQuote }>([
       { $match: match },
@@ -133,7 +133,11 @@ export class CollectionsService {
       const item = await this.items.db.transaction(async session => {
         await this.safety.lockActiveUser(owner, session);
         const quote = await this.quotes
-          .findOne({ _id: quoteId, isHiddenBySystem: { $ne: true } })
+          .findOne({
+            _id: quoteId,
+            isHiddenBySystem: { $ne: true },
+            creator: { $nin: await this.safety.unavailableUserIds(owner, session) },
+          })
           .select('creator')
           .session(session)
           .lean();

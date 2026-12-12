@@ -1,3 +1,4 @@
+import { unavailableUserIds } from '../safety/visibility.util';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { isObjectIdOrHexString, Model } from 'mongoose';
@@ -70,6 +71,11 @@ export class NotificationsService {
         return false;
       }
 
+      const excluded = new Set(
+        (await unavailableUserIds(this.notificationModel.db, recipientId)).map(String)
+      );
+      if (excluded.has(String(notification.sender)) || excluded.has(recipientId)) return false;
+
       const userSocketMap = this.getUserSocketMap();
       const socketIds = userSocketMap.get(recipientId);
 
@@ -119,11 +125,7 @@ export class NotificationsService {
   }
 
   private async inboxFilter(userId: string) {
-    const blocks = await this.notificationModel.db
-      .model('Block')
-      .find({ $or: [{ blocker: userId }, { blocked: userId }] })
-      .lean();
-    const blocked = blocks.map(row => (String(row.blocker) === userId ? row.blocked : row.blocker));
+    const blocked = await unavailableUserIds(this.notificationModel.db, userId);
     return { recipient: userId, isDeleted: false, sender: { $nin: blocked } };
   }
 

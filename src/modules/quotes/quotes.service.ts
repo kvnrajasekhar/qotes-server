@@ -75,6 +75,7 @@ export class QuotesService {
           .findOne({
             _id: parentQuoteId,
             isHiddenBySystem: { $ne: true },
+            creator: { $nin: await this.safety.unavailableUserIds(creator, session) },
           })
           .session(session);
 
@@ -163,12 +164,21 @@ export class QuotesService {
 
     await this.quoteCache.warmUpQuoteCache(savedQuote);
     this.cacheInvalidation.emitQuoteCreated(savedQuote._id.toString(), creator);
-    return savedQuote;
+    return this.serializeMutation(savedQuote, creator);
   }
 
-  async getQuoteById(id: string, viewerId: string) {
+  private async serializeMutation(quote: IQuote, viewerId: string) {
+    const populated = await this.quoteModel.populate(quote.toObject(), {
+      path: 'creator',
+      select: 'username firstName lastName avatarUrl',
+    });
+    const [result] = await this.viewer.serialize([populated], viewerId);
+    return result;
+  }
+
+  async getQuoteById(id: string, viewerId?: string) {
     if (!isObjectIdOrHexString(id)) throw new BadRequestException('Invalid quote ID');
-    const blocked = await this.safety.blockedUserIds(viewerId);
+    const blocked = await this.safety.unavailableUserIds(viewerId);
     const quote = await this.quoteModel
       .findOne({
         _id: id,
@@ -182,15 +192,16 @@ export class QuotesService {
     return result;
   }
 
-  async getAllQuotes(viewerId: string, cursor?: string, limit = 20) {
+  async getAllQuotes(viewerId?: string, cursor?: string, limit = 20) {
     const page = buildQuoteCursorQuery(cursor);
-    const blocked = await this.safety.blockedUserIds(viewerId);
+    const blocked = await this.safety.unavailableUserIds(viewerId);
     const visible = { isHiddenBySystem: { $ne: true }, creator: { $nin: blocked } };
     const [quotes, total] = await Promise.all([
       this.quoteModel
         .find({ ...visible, ...page })
         .sort({ createdAt: -1, _id: -1 })
         .limit(limit + 1)
+        .populate('creator', 'username firstName lastName avatarUrl')
         .lean(),
       this.quoteModel.countDocuments(visible),
     ]);
@@ -237,7 +248,7 @@ export class QuotesService {
     if (!updatedQuote) throw new NotFoundException('Quote not found');
     this.cacheInvalidation.emitQuoteUpdated(id);
     await this.quoteCache.warmUpQuoteCache(updatedQuote);
-    return updatedQuote;
+    return this.serializeMutation(updatedQuote, creator);
   }
 
   private async checkRecentQuotes(
@@ -358,6 +369,7 @@ export class QuotesService {
         .find(query)
         .sort({ createdAt: -1, _id: -1 })
         .limit(limit + 1)
+        .populate('creator', 'username firstName lastName avatarUrl')
         .lean(),
       this.quoteModel.countDocuments({ creator: userId }),
     ]);

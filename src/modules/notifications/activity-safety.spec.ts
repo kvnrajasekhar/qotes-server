@@ -43,7 +43,7 @@ describe('Activity persistence and inbox boundaries', () => {
   const ids = [new Types.ObjectId(), new Types.ObjectId()];
   const find = jest.fn((..._args: unknown[]) => chain(ids.map(_id => ({ _id, createdAt }))));
   const countDocuments = jest.fn(async (..._args: unknown[]) => 2);
-  const model = { find, countDocuments, db: { model: () => ({ find: () => chain([{ blocker: actor, blocked: peer }]) }) } };
+  const model = { find, countDocuments, db: { model: (name: string) => ({ find: () => chain(name === 'User' ? [] : [{ blocker: actor, blocked: peer }]) }) } };
   const service = new NotificationsService(model as never);
   const page = await service.getNotifications(actor, { limit: 1 });
   expect(decodeCursor(page.pagination.cursor!)).toEqual({ createdAt: createdAt.toISOString(), _id: String(ids[0]) });
@@ -72,8 +72,8 @@ describe('follow graph consistency', () => {
   const user = { _id: peer, username: 'writer', bio: 'Public bio' };
   const pageQuery = chain([{ _id: new Types.ObjectId(), follower: user, following: user }, { _id: new Types.ObjectId(), follower: null, following: null }]);
   const follows = { find: jest.fn((..._args: unknown[]) => pageQuery) };
-  const safety = { assertCanInteract: jest.fn(), blockedUserIds: async () => [] };
-  const service = new UsersService({} as never, follows as never, {} as never, {} as never, {} as never, {} as never, safety as never, {} as never);
+  const safety = { assertCanInteract: jest.fn(), unavailableUserIds: async () => [] };
+  const service = new UsersService({ exists: async () => ({ _id: actor }) } as never, follows as never, {} as never, {} as never, {} as never, {} as never, safety as never, {} as never);
   const followers = await service.getFollowers({ userId: actor });
   expect(followers.users).toEqual([{ ...user, isFollowing: false }]);
   const following = await service.getFollowing({ userId: actor });

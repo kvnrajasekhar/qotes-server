@@ -43,6 +43,7 @@ function createService(existingReaction?: Partial<IReaction>, priorToggle?: Reco
   };
 
   const safety = {
+    unavailableUserIds: async () => [],
     assertCanInteract: jest.fn<(user: string, target: string) => Promise<void>>(),
     lockActiveUser: jest.fn(),
   };
