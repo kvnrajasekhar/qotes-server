@@ -1,4 +1,4 @@
-import { refreshCookieOptions } from '../../config/web-auth';
+import { refreshCookieOptions, webAuthCookieMode } from '../../config/web-auth';
 import { avatarUploadOptions, CleanupAvatarUpload } from '../../infrastructure/media/avatar-upload';
 import {
   Controller,
@@ -12,6 +12,7 @@ import {
   HttpStatus,
   UseInterceptors,
   UnauthorizedException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Response } from 'express';
 import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
@@ -51,7 +52,11 @@ export class AuthController {
 
   private extractRefreshToken(req: AuthenticatedRequest, bodyToken?: string): string | undefined {
     const cookieToken = req.cookies?.refreshToken;
-    if (typeof cookieToken === 'string' && cookieToken.trim().length > 0) {
+    if (
+      this.getClientPlatform(req) === 'web' &&
+      typeof cookieToken === 'string' &&
+      cookieToken.trim().length > 0
+    ) {
       return cookieToken;
     }
 
@@ -66,6 +71,14 @@ export class AuthController {
     }
 
     return undefined;
+  }
+
+  private assertAuthTransport(req: AuthenticatedRequest) {
+    if (webAuthCookieMode() === 'native-only' && this.getClientPlatform(req) === 'web') {
+      throw new ServiceUnavailableException(
+        'Browser cookie authentication is not configured. Native clients must send X-Client-Platform: native.'
+      );
+    }
   }
 
   private setRefreshTokenCookie(res: Response, refreshToken: string): void {
@@ -83,6 +96,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
     @Body() body: LoginDto
   ) {
+    this.assertAuthTransport(req);
     const { identifier, password } = body;
 
     const result = await this.authService.login(identifier, password);
@@ -91,7 +105,7 @@ export class AuthController {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    this.setRefreshTokenCookie(res, result.refreshToken);
+    if (this.getClientPlatform(req) === 'web') this.setRefreshTokenCookie(res, result.refreshToken);
 
     const data: LoginResponseData = {
       accessToken: result.accessToken,
@@ -163,6 +177,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
     @Body() body?: RefreshTokenDto
   ) {
+    this.assertAuthTransport(req);
     const refreshToken = this.extractRefreshToken(req, body?.refreshToken);
 
     if (!refreshToken) {
@@ -172,7 +187,7 @@ export class AuthController {
     const { accessToken, refreshToken: rotatedRefreshToken } =
       await this.authService.refreshAccessToken(refreshToken);
 
-    this.setRefreshTokenCookie(res, rotatedRefreshToken);
+    if (this.getClientPlatform(req) === 'web') this.setRefreshTokenCookie(res, rotatedRefreshToken);
 
     const data: RefreshResponseData = {
       accessToken,

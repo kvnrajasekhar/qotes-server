@@ -1434,8 +1434,23 @@ docker-compose ps        # Check status
 
 ### Web refresh hosting contract (2026-12-13)
 
-Set these before starting a production API. Startup fails if browser origins are
-missing, wildcard, or not HTTPS; fallback Render API origins do not satisfy this contract.
+Production can run without a deployed frontend in native-only mode. With no
+WEB_AUTH_COOKIE_MODE and no CORS_ORIGINS, production defaults to native-only;
+development defaults to same-site. To keep native-only explicit on Render:
+
+```dotenv
+WEB_AUTH_COOKIE_MODE=native-only
+```
+
+Native-only mode disables credentialed CORS and browser cookie login/refresh.
+Native clients send X-Client-Platform: native and keep refresh tokens in secure
+storage, sending them in the request body or X-Refresh-Token header. Native
+login/refresh responses contain tokens and do not issue refresh cookies; stale
+cookies are ignored. Browser cookie auth requests return 503 before session changes.
+
+For a deployed web frontend, configure the actual browser origin below. Explicit
+same-site/cross-site modes still fail startup if required origins are missing,
+wildcard, or not HTTPS; Render fallback origins do not satisfy the web contract.
 
 ```dotenv
 CORS_ORIGINS=https://app.example.com
@@ -1444,7 +1459,7 @@ WEB_AUTH_COOKIE_MODE=same-site
 
 - Recommended: serve Expo Web at https://app.example.com and the API at
   https://api.example.com (or proxy the API under the web origin). These share the
-  same HTTPS site. The default same-site mode sends a host-only HttpOnly,
+  same HTTPS site. The same-site web mode sends a host-only HttpOnly,
   SameSite=Lax cookie; Secure is enabled in production. Different ports/origins
   still require the exact browser origin in CORS_ORIGINS and credentials enabled.
 - If the browser app and API are on different sites, explicitly set
@@ -1455,7 +1470,7 @@ WEB_AUTH_COOKIE_MODE=same-site
   Native requests using token bodies without cookies do not require Origin.
 - The existing app already sends credentials with requests. Do not copy native
   refresh-token storage into browser JavaScript. Cookies stay host-only (no Domain
-  option), path=/, with the existing seven-day lifetime. Login/refresh set and
+  option), path=/, with the existing seven-day lifetime. Web login/refresh set and
   logout/password-update/account-deletion clear the same configured cookie.
 - Third-party cookie blocking can still prevent cross-site refresh even with correct
   CORS and SameSite=None. A same-site custom domain/reverse proxy is the reliable
@@ -1471,3 +1486,10 @@ logs and Brevo delivery status for operational failures; the HTTP response never
 confirms account existence or delivery. Delivery runs in process and may be lost
 on restart; use the existing retry flow to request a new link. Set LOCALHOST to the
 public HTTPS reset-page origin and configure JWT_SECRET and BREVO_API_KEY.
+
+Render startup recovery: for an already deployed version that requires web origins,
+CORS_ORIGINS=https://qotes-server.onrender.com with WEB_AUTH_COOKIE_MODE=same-site
+allows only the API origin and lets native clients continue. This does not authorize
+a future frontend origin. With the native-only fix deployed, use native-only until
+a web frontend is ready. Changing these auth settings does not fix an HTTP LOCALHOST
+reset-page URL; password recovery still requires its separate HTTPS reset-page host.

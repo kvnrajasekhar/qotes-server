@@ -1,3 +1,4 @@
+import cookieParser from 'cookie-parser';
 import { readdir } from 'fs/promises';
 import { SafetyService } from './modules/safety/safety.service';
 import { PreferencesService } from './modules/preferences/preferences.service';
@@ -48,6 +49,7 @@ describe('AppModule route wiring', () => {
       app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
       app.useGlobalPipes(createApiValidationPipe());
       app.useGlobalFilters(new HttpExceptionFilter());
+      app.use(cookieParser());
       await app.listen(0, '127.0.0.1');
     } finally {
       database.mockRestore();
@@ -461,6 +463,48 @@ describe('AppModule route wiring', () => {
         }
       }
     } finally { process.env = { ...original }; [auth, login, refresh, logout].forEach(spy => spy.mockRestore()); }
+  });
+
+  it('supports native-only production auth without CORS and rejects unconfigured cookie auth before mutating sessions', async () => {
+    const original = { ...process.env };
+    const service = app.get(AuthService);
+    const login = jest.spyOn(service, 'login').mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh', userId: new Types.ObjectId() });
+    const refresh = jest.spyOn(service, 'refreshAccessToken').mockResolvedValue({ accessToken: 'access-2', refreshToken: 'refresh-2' });
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.CORS_ORIGINS;
+      const base = await app.getUrl();
+      for (const mode of [undefined, 'native-only']) {
+        if (mode) process.env.WEB_AUTH_COOKIE_MODE = mode;
+        else delete process.env.WEB_AUTH_COOKIE_MODE;
+        login.mockClear(); refresh.mockClear();
+        for (const [path, body] of [
+          ['/auth/login', { identifier: 'alice', password: 'password' }],
+          ['/auth/refresh', { refreshToken: 'refresh' }],
+        ] as const) {
+          const response = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+          expect(response.status).toBe(503);
+          expect(response.headers.get('set-cookie')).toBeNull();
+          await response.text();
+        }
+        expect(login).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+        for (const [path, body, expected] of [
+          ['/auth/login', { identifier: 'alice', password: 'password' }, 'refresh'],
+          ['/auth/refresh', { refreshToken: 'refresh' }, 'refresh-2'],
+        ] as const) {
+          const response = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Client-Platform': 'native', Cookie: 'refreshToken=stale-cookie' }, body: JSON.stringify(body) });
+          expect(response.status).toBe(200);
+          expect(response.headers.get('set-cookie')).toBeNull();
+          expect(await response.json()).toMatchObject({ data: { refreshToken: expected } });
+        }
+        expect(refresh).toHaveBeenCalledWith('refresh');
+        const cookieOnly = await fetch(base + '/auth/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Client-Platform': 'native', Cookie: 'refreshToken=stale-cookie' }, body: '{}' });
+        expect(cookieOnly.status).toBe(401); await cookieOnly.text();
+        expect(refresh).toHaveBeenCalledTimes(1);
+      }
+    } finally { process.env = { ...original }; login.mockRestore(); refresh.mockRestore(); }
   });
 
 });

@@ -1,11 +1,24 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import type { Request, Response } from 'express';
-import { refreshCookieOptions } from './web-auth';
+import { refreshCookieOptions, webAuthCookieMode } from './web-auth';
 import { transportSecurity } from './launch';
 
 const original = { ...process.env };
 afterEach(() => { process.env = { ...original }; });
 describe('web refresh hosting contract', () => {
+  it('allows production native-only startup without a frontend origin', () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.CORS_ORIGINS;
+    delete process.env.WEB_AUTH_COOKIE_MODE;
+    expect(webAuthCookieMode()).toBe('native-only');
+    expect(() => refreshCookieOptions()).not.toThrow();
+    process.env.CORS_ORIGINS = 'https://app.example.com';
+    expect(webAuthCookieMode()).toBe('same-site');
+    process.env.WEB_AUTH_COOKIE_MODE = 'native-only';
+    process.env.CORS_ORIGINS = '*';
+    expect(() => refreshCookieOptions()).not.toThrow();
+    expect(webAuthCookieMode()).toBe('native-only');
+  });
   it('defaults local development to host-only HttpOnly Lax cookies', () => {
     process.env.NODE_ENV = 'development';
     delete process.env.WEB_AUTH_COOKIE_MODE;
@@ -15,6 +28,7 @@ describe('web refresh hosting contract', () => {
   it('requires explicit HTTPS browser origins in production and rejects unsafe cross-site setups', () => {
     process.env.NODE_ENV = 'production';
     delete process.env.CORS_ORIGINS;
+    process.env.WEB_AUTH_COOKIE_MODE = 'same-site';
     expect(() => refreshCookieOptions()).toThrow('explicit HTTPS');
     process.env.WEB_AUTH_COOKIE_MODE = 'cross-site';
     for (const origins of ['*', 'null', 'http://app.example.com']) {

@@ -1563,13 +1563,14 @@ assets are still deployment inputs. Host them on the domain used in shared links
 
 ### 9.5 Production Transport and Rate Limits
 
-Production requires exact HTTPS origins in CORS_ORIGINS. REST and Socket.IO share
+Production web-cookie authentication requires exact HTTPS origins in CORS_ORIGINS.
+Without a configured web mode/origin, production runs native-only. REST and Socket.IO share
 the allowlist. Credentialed requests allow Content-Type, Authorization,
 X-Client-Platform, X-Refresh-Token and Idempotency-Key headers. HTTPS is required
 except for health probes. Forwarded protocol/IP headers are trusted only from
 TRUST_PROXY addresses. Browser writes from unlisted origins return 403. Refresh
 cookies use HttpOnly, host-only path=/, and Secure in production.
-WEB_AUTH_COOKIE_MODE=same-site (default) uses SameSite=Lax; explicit cross-site
+WEB_AUTH_COOKIE_MODE=same-site uses SameSite=Lax; explicit cross-site
 mode uses SameSite=None and always Secure. See docs/SETUP.md for the hosting contract.
 
 Limits apply per client IP and per handler. Login allows 5 requests per
@@ -1967,8 +1968,15 @@ can interrupt it, and a user can request another link. Reset tokens remain valid
 for 15 minutes and remain bound to the current password. Invalid service configuration
 fails equally for every email before lookup; invalid email syntax still returns 400.
 
-Production startup now requires explicit HTTPS CORS_ORIGINS, with no wildcard or
-Render-host fallback for web authentication. The same cookie options apply to login,
-refresh, logout, password updates and account deletion. cross-site mode requires an
+Production web-cookie modes require explicit HTTPS CORS_ORIGINS, with no wildcard
+or Render-host fallback. WEB_AUTH_COOKIE_MODE=native-only allows startup without a
+frontend origin and disables credentialed CORS and browser cookie login/refresh.
+It is the production default only when both the mode and CORS_ORIGINS are absent.
+Native clients must send X-Client-Platform: native; login/refresh return refresh
+tokens in JSON without setting cookies, and ignore stale refresh cookies in favor
+of body/header tokens. Browser cookie login/refresh in native-only mode returns
+503 before session mutation. Development still defaults to same-site.
+The same cookie options apply to web login/refresh and cookie clearing on logout,
+password updates and account deletion. cross-site mode requires an
 allowlisted Origin on cookie-bearing writes; originless native token-body requests
 remain supported. Browser privacy settings may still block third-party cookies.

@@ -1,4 +1,4 @@
-import { refreshCookieOptions } from './config/web-auth';
+import { refreshCookieOptions, webAuthCookieMode } from './config/web-auth';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { connectToDatabase } from './config/database';
@@ -44,7 +44,7 @@ async function bootstrap() {
   app.use(transportSecurity(origins));
   app.enableCors({
     origin: origins.includes('*') ? true : origins,
-    credentials: true,
+    credentials: webAuthCookieMode() !== 'native-only',
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
     allowedHeaders: [
       'Content-Type',
