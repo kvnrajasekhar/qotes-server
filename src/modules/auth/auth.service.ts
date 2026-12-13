@@ -7,6 +7,7 @@ import {
   ConflictException,
   InternalServerErrorException,
   HttpException,
+  Logger,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -27,6 +28,7 @@ import { AuthSessionStore, REFRESH_TOKEN_TTL_SECONDS, tokenDigest } from './auth
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   constructor(
     @InjectModel('User') private userModel: Model<IUser>,
     @InjectModel('Token') private tokenModel: Model<IToken>,
@@ -264,11 +266,6 @@ export class AuthService {
   }
 
   async generateResetTokenAndSendEmail(email: string) {
-    const user = await this.userModel.findOne({ email }).select('+password');
-
-    if (!user) {
-      return { success: true, message: 'If account exists, email sent' };
-    }
     const JWT_SECRET = this.configService.get('JWT_SECRET');
     const defaultHost =
       process.env.RENDER_EXTERNAL_URL ||
@@ -279,24 +276,25 @@ export class AuthService {
     if (process.env.NODE_ENV === 'production' && new URL(LOCALHOST).protocol !== 'https:') {
       throw new Error('LOCALHOST must be a public HTTPS password reset web origin in production');
     }
-    const secret = JWT_SECRET + user.password;
-
-    const payload = {
-      email: user.email,
-      id: user._id,
-    };
-
-    const token = jwt.sign(payload, secret, {
-      expiresIn: '15m',
-    });
-
-    const link = `${LOCALHOST}/forgotpassword/${user._id}/${token}`;
-
-    await forgotPasswordLink(user.email, link);
-
+    if (!JWT_SECRET) throw new Error('JWT_SECRET is required for password recovery');
+    // Respond independently of lookup/delivery latency; failures stay in server logs.
+    void this.userModel
+      .findOne({ email })
+      .select('+password')
+      .then(async user => {
+        if (!user) return;
+        const token = jwt.sign({ email: user.email, id: user._id }, JWT_SECRET + user.password, {
+          expiresIn: '15m',
+        });
+        const link = `${LOCALHOST}/forgotpassword/${user._id}/${token}`;
+        await forgotPasswordLink(user.email, link);
+      })
+      .catch(() => {
+        this.logger.error('Password recovery lookup or email delivery failed');
+      });
     return {
       success: true,
-      message: 'A password reset link has been sent to your email',
+      message: 'If an account exists, a password reset link will be sent.',
     };
   }
 

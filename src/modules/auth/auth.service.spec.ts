@@ -1,3 +1,5 @@
+import { forgotPasswordLink } from '../../infrastructure/mailer/forgotPasswordMailer';
+jest.mock('../../infrastructure/mailer/forgotPasswordMailer', () => ({ forgotPasswordLink: jest.fn() }));
 /* global jest, describe, beforeEach, it, expect */
 /// <reference types="jest" />
 
@@ -143,4 +145,32 @@ describe('AuthService (refresh token rotation)', () => {
     await expect(authService.saveUser('alice', 'alice@example.com', 'hash', '', '', ''))
       .rejects.toThrow(new ConflictException('Email already exists'));
   });
+  it('returns identical recovery responses without waiting for provider latency', async () => {
+    configService.get.mockImplementation((key: string) => key === 'JWT_SECRET' ? 'secret' : key === 'LOCALHOST' ? 'https://app.example.com' : undefined);
+    userModel.findOne.mockReturnValueOnce({ select: async () => null });
+    const unknown = await authService.generateResetTokenAndSendEmail('unknown@example.com');
+    const send = jest.mocked(forgotPasswordLink).mockReturnValueOnce(new Promise<void>(() => {}));
+    userModel.findOne.mockReturnValueOnce({ select: async () => ({ _id: 'user-1', email: 'alice@example.com', password: 'hash' }) });
+    const known = await authService.generateResetTokenAndSendEmail('alice@example.com');
+    expect(known).toEqual(unknown);
+    expect(known).toEqual({ success: true, message: 'If an account exists, a password reset link will be sent.' });
+    expect(send).toHaveBeenCalledWith('alice@example.com', expect.stringContaining('https://app.example.com/forgotpassword/user-1/'));
+  });
+
+  it('does not disclose mail delivery failures in the recovery response', async () => {
+    configService.get.mockImplementation((key: string) => key === 'JWT_SECRET' ? 'secret' : key === 'LOCALHOST' ? 'https://app.example.com' : undefined);
+    userModel.findOne.mockReturnValueOnce({ select: async () => ({ _id: 'user-1', email: 'alice@example.com', password: 'hash' }) });
+    jest.mocked(forgotPasswordLink).mockRejectedValueOnce(new Error('provider down'));
+    await expect(authService.generateResetTokenAndSendEmail('alice@example.com')).resolves.toEqual({ success: true, message: 'If an account exists, a password reset link will be sent.' });
+  });
+
+  it('acknowledges recovery independently of account lookup latency and failure', async () => {
+    configService.get.mockImplementation((key: string) => key === 'JWT_SECRET' ? 'secret' : key === 'LOCALHOST' ? 'https://app.example.com' : undefined);
+    userModel.findOne.mockReturnValueOnce({ select: () => new Promise(() => {}) });
+    const pending = await authService.generateResetTokenAndSendEmail('pending@example.com');
+    userModel.findOne.mockReturnValueOnce({ select: () => Promise.reject(new Error('database unavailable')) });
+    expect(await authService.generateResetTokenAndSendEmail('failed@example.com')).toEqual(pending);
+    expect(pending.message).toBe('If an account exists, a password reset link will be sent.');
+  });
+
 });

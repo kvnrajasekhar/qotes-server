@@ -1,3 +1,4 @@
+import { refreshCookieOptions } from '../../config/web-auth';
 import { avatarUploadOptions, CleanupAvatarUpload } from '../../infrastructure/media/avatar-upload';
 import { UserPageDto } from '../../shared/validation/cursor-page.dto';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
@@ -97,7 +98,7 @@ export class UsersController {
   @HttpCode(204)
   async deleteProfile(@Req() req: AuthenticatedRequest, @Res({ passthrough: true }) res: Response) {
     await this.accountDeletion.delete(req.user.userId);
-    res.clearCookie('refreshToken');
+    res.clearCookie('refreshToken', refreshCookieOptions());
   }
 
   @Patch('profile/me')

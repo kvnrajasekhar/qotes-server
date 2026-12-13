@@ -6,7 +6,7 @@ import { Global, INestApplication, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { getConnectionToken, MongooseModule } from '@nestjs/mongoose';
-import { createConnection } from 'mongoose';
+import { createConnection, Types } from 'mongoose';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { AuthService } from './modules/auth/auth.service';
 import { AuthSessionStore } from './modules/auth/auth-session.store';
@@ -426,5 +426,41 @@ describe('AppModule route wiring', () => {
       }
     } finally { auth.mockRestore(); }
   }, 30000);
+
+  it('sets and clears the configured refresh cookie consistently without exposing tokens to web clients', async () => {
+    const original = { ...process.env };
+    const auth = jest.spyOn(JwtAuthGuard.prototype, 'canActivate').mockImplementation(async (context: any) => {
+      context.switchToHttp().getRequest().user = { id: 'viewer', userId: 'viewer' }; return true;
+    });
+    const login = jest.spyOn(app.get(AuthService), 'login').mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh', userId: new Types.ObjectId() });
+    const refresh = jest.spyOn(app.get(AuthService), 'refreshAccessToken').mockResolvedValue({ accessToken: 'access-2', refreshToken: 'refresh-2' });
+    const logout = jest.spyOn(app.get(AuthService), 'logout').mockResolvedValue(undefined);
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.CORS_ORIGINS = 'https://app.example.com';
+      const base = await app.getUrl();
+      for (const mode of ['same-site', 'cross-site']) {
+        process.env.WEB_AUTH_COOKIE_MODE = mode;
+        for (const [path, body] of [
+          ['/auth/login', { identifier: 'alice', password: 'password' }],
+          ['/auth/refresh', { refreshToken: 'refresh' }],
+          ['/auth/logout', {}],
+        ] as const) {
+          const response = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test' }, body: JSON.stringify(body) });
+          expect(response.status).toBe(200);
+          const cookie = response.headers.get('set-cookie') ?? '';
+          expect(cookie).toContain('HttpOnly');
+          expect(cookie).toContain('Secure');
+          expect(cookie).toContain(mode === 'cross-site' ? 'SameSite=None' : 'SameSite=Lax');
+          expect(cookie).toContain('Path=/');
+          expect(cookie).not.toContain('Domain=');
+          if (path === '/auth/logout') expect(cookie).toContain('Expires=Thu, 01 Jan 1970');
+          const result = await response.json() as { data?: { refreshToken?: string } };
+          expect(result.data?.refreshToken).toBeUndefined();
+        }
+      }
+    } finally { process.env = { ...original }; [auth, login, refresh, logout].forEach(spy => spy.mockRestore()); }
+  });
 
 });

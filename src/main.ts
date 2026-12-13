@@ -1,3 +1,4 @@
+import { refreshCookieOptions } from './config/web-auth';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { connectToDatabase } from './config/database';
@@ -21,6 +22,7 @@ async function bootstrap() {
     env: process.env.NODE_ENV || 'development',
   });
 
+  refreshCookieOptions(); // Fail before serving traffic if the web hosting contract is unsafe.
   await connectToDatabase();
   logger.info('Database connection ready', { service: 'bootstrap' });
 

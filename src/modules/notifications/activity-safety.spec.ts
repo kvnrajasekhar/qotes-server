@@ -43,24 +43,24 @@ describe('Activity persistence and inbox boundaries', () => {
   const ids = [new Types.ObjectId(), new Types.ObjectId()];
   const find = jest.fn((..._args: unknown[]) => chain(ids.map(_id => ({ _id, createdAt }))));
   const countDocuments = jest.fn(async (..._args: unknown[]) => 2);
-  const model = { find, countDocuments, db: { model: (name: string) => ({ find: () => chain(name === 'User' ? [] : [{ blocker: actor, blocked: peer }]) }) } };
+  const model = { find, countDocuments, db: { model: (name: string) => ({ distinct: async () => [], find: () => chain(name === 'User' ? [] : [{ blocker: actor, blocked: peer }]) }) } };
   const service = new NotificationsService(model as never);
   const page = await service.getNotifications(actor, { limit: 1 });
   expect(decodeCursor(page.pagination.cursor!)).toEqual({ createdAt: createdAt.toISOString(), _id: String(ids[0]) });
   await service.getNotifications(actor, { cursor: page.pagination.cursor!, limit: 1 });
   expect(find.mock.calls[1][0]).toMatchObject({ recipient: actor, sender: { $nin: [peer] }, $or: expect.any(Array) });
   await service.getUnreadCount(actor);
-  expect(countDocuments).toHaveBeenCalledWith({ recipient: actor, sender: { $nin: [peer] }, isDeleted: false, isRead: false });
+  expect(countDocuments).toHaveBeenCalledWith(expect.objectContaining({ recipient: actor, sender: { $nin: [peer] }, isDeleted: false, isRead: false }));
   await expect(service.getNotifications(actor, { cursor: 'bad' })).rejects.toThrow('Invalid quote cursor');
   await expect(service.markAsRead('bad', actor)).rejects.toThrow('Invalid notification ID');
  });
  it('keeps read and dismiss writes scoped to their recipient and updates the badge', async () => {
   const notice = { isRead: false, isDeleted: false, save: jest.fn(async () => ({})) };
   const findOne = jest.fn(async (..._args: unknown[]) => notice);
-  const service = new NotificationsService({ findOne } as never);
+  const service = new NotificationsService({ findOne, db: { model: () => ({ distinct: async () => [], find: () => chain([]) }) } } as never);
   const emit = jest.spyOn(service, 'emitUnreadCount').mockResolvedValue(undefined);
   await service.markAsRead(peer, actor);
-  expect(findOne).toHaveBeenCalledWith({ _id: peer, recipient: actor, isDeleted: false });
+  expect(findOne).toHaveBeenCalledWith(expect.objectContaining({ _id: peer, recipient: actor, isDeleted: false }));
   await service.deleteNotification(peer, actor);
   expect(findOne).toHaveBeenCalledWith({ _id: peer, recipient: actor });
   expect(emit).toHaveBeenCalledTimes(2);

@@ -1,3 +1,4 @@
+import { refreshCookieOptions } from '../../config/web-auth';
 import { avatarUploadOptions, CleanupAvatarUpload } from '../../infrastructure/media/avatar-upload';
 import {
   Controller,
@@ -67,18 +68,9 @@ export class AuthController {
     return undefined;
   }
 
-  private refreshCookieOptions() {
-    return {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax' as const,
-      path: '/',
-    };
-  }
-
   private setRefreshTokenCookie(res: Response, refreshToken: string): void {
     res.cookie('refreshToken', refreshToken, {
-      ...this.refreshCookieOptions(),
+      ...refreshCookieOptions(),
       maxAge: REFRESH_TOKEN_TTL_SECONDS * 1000,
     });
   }
@@ -154,7 +146,7 @@ export class AuthController {
     const refreshToken = this.extractRefreshToken(req, body?.refreshToken);
 
     await this.authService.logout(req.user.userId, getAccessToken(req), refreshToken);
-    res.clearCookie('refreshToken', this.refreshCookieOptions());
+    res.clearCookie('refreshToken', refreshCookieOptions());
     return {
       success: true,
       statusCode: HttpStatus.OK,
@@ -252,7 +244,7 @@ export class AuthController {
       confirmPassword
     );
 
-    res.clearCookie('refreshToken', this.refreshCookieOptions());
+    res.clearCookie('refreshToken', refreshCookieOptions());
 
     return res.status(HttpStatus.OK).json({
       success: true,

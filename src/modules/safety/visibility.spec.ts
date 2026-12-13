@@ -1,3 +1,4 @@
+import Quote from '../../models/quote.model';
 import { getIO } from '../notifications/notification.socket';
 import { describe, expect, it, jest } from '@jest/globals';
 import { Types } from 'mongoose';
@@ -95,12 +96,13 @@ describe('shared banned-account visibility', () => {
     const users = jest.spyOn(User, 'find').mockReturnValue(query([{ _id: banned }]) as never);
     const blocks = jest.spyOn(Block, 'find').mockReturnValue(query([{ blocker: actor, blocked }]) as never);
     const count = jest.spyOn(Notification, 'countDocuments').mockResolvedValue(0 as never);
+    const hidden = jest.spyOn(Quote, 'distinct').mockResolvedValue([] as never);
     try {
       await new NotificationsService(Notification).getUnreadCount(actor);
       await notificationService.getUnreadCount(actor);
       for (const [filter] of count.mock.calls) expect(filter).toMatchObject({ recipient: actor, sender: { $nin: [banned, blocked] } });
       expect(count).toHaveBeenCalledTimes(2);
-    } finally { users.mockRestore(); blocks.mockRestore(); count.mockRestore(); }
+    } finally { users.mockRestore(); blocks.mockRestore(); count.mockRestore(); hidden.mockRestore(); }
   });
 });
 
@@ -109,13 +111,17 @@ describe('socket delivery visibility', () => {
   it('suppresses banned senders and recipients while preserving delivery for available accounts', async () => {
     const users = jest.spyOn(User, 'find').mockReturnValue(query([{ _id: banned }]) as never);
     const blocks = jest.spyOn(Block, 'find').mockReturnValue(query([]) as never);
+    const hidden = jest.spyOn(Quote, 'distinct').mockResolvedValue([] as never);
+    const exists = jest.spyOn(Notification, 'exists').mockResolvedValue({ _id: new Types.ObjectId(actor) });
+    const count = jest.spyOn(Notification, 'countDocuments').mockResolvedValue(0 as never);
     const emit = jest.fn();
     const to = jest.fn(() => ({ emit }));
     jest.mocked(getIO).mockReturnValue({ to } as never);
     const service = new NotificationsService(Notification);
     service.registerUserSocket(actor, 'visibility-test-socket');
     try {
-      const notice = { sender: banned } as never;
+      exists.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      const notice = { _id: actor, sender: banned } as never;
       expect(await service.sendRealtimeNotification(actor, notice)).toBe(false);
       expect(await notificationService.sendRealtimeNotification(actor, notice)).toBe(false);
       expect(to).not.toHaveBeenCalled();
@@ -123,7 +129,7 @@ describe('socket delivery visibility', () => {
       expect(await notificationService.sendRealtimeNotification(String(banned), { sender: actor } as never)).toBe(false);
       expect(await service.sendRealtimeNotification(actor, { sender: actor } as never)).toBe(true);
       expect(await notificationService.sendRealtimeNotification(actor, { sender: actor } as never)).toBe(true);
-      expect(emit).toHaveBeenCalledTimes(4);
-    } finally { service.unregisterUserSocket(actor, 'visibility-test-socket'); users.mockRestore(); blocks.mockRestore(); jest.mocked(getIO).mockReset(); }
+      expect(emit).toHaveBeenCalledTimes(6);
+    } finally { service.unregisterUserSocket(actor, 'visibility-test-socket'); users.mockRestore(); blocks.mockRestore(); jest.mocked(getIO).mockReset(); hidden.mockRestore(); exists.mockRestore(); count.mockRestore(); }
   });
 });

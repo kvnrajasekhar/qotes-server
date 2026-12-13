@@ -67,7 +67,9 @@ const initializeSocket = (
     const recheck = setInterval(() => {
       void auth.authenticateSocket(token).catch(() => socket.disconnect(true));
     }, 15000).unref();
-    void socket.join('user:' + socket.userId);
+    void Promise.resolve(socket.join('user:' + socket.userId)).then(() =>
+      notificationService.emitUnreadCount(socket.userId)
+    );
     console.log(`User connected: ${socket.userId}, Socket ID: ${socket.id}`);
 
     notificationService.registerUserSocket(socket.userId, socket.id);
@@ -80,6 +82,7 @@ const initializeSocket = (
     socket.on(SOCKET_EVENTS.REGISTER_USER, (data: NotificationRegisterPayload) => {
       if (data.userId === socket.userId) {
         notificationService.registerUserSocket(socket.userId, socket.id);
+        void notificationService.emitUnreadCount(socket.userId);
       }
     });
 

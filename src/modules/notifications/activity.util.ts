@@ -1,6 +1,6 @@
 import { ClientSession, Connection } from 'mongoose';
 import { INotification } from '../../models/notification.model';
-import { getIO } from './notification.socket';
+import notificationService from './notification.service';
 
 export async function writeActivity(
   db: Connection,
@@ -33,8 +33,5 @@ export async function writeActivity(
   return event;
 }
 export function publishActivity(event?: INotification) {
-  if (event)
-    getIO()
-      ?.to('user:' + String(event.recipient))
-      .emit('notification.created', event);
+  if (event) void notificationService.sendRealtimeNotification(String(event.recipient), event);
 }

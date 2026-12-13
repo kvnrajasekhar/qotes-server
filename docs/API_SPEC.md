@@ -287,7 +287,7 @@ logout with the revoked bearer token returns `401`.
 {
   "success": true,
   "statusCode": 200,
-  "message": "Password reset email sent",
+  "message": "If an account exists, a password reset link will be sent.",
   "data": {}
 }
 ```
@@ -1568,7 +1568,9 @@ the allowlist. Credentialed requests allow Content-Type, Authorization,
 X-Client-Platform, X-Refresh-Token and Idempotency-Key headers. HTTPS is required
 except for health probes. Forwarded protocol/IP headers are trusted only from
 TRUST_PROXY addresses. Browser writes from unlisted origins return 403. Refresh
-cookies use HttpOnly, Secure in production, SameSite=Lax, path=/.
+cookies use HttpOnly, host-only path=/, and Secure in production.
+WEB_AUTH_COOKIE_MODE=same-site (default) uses SameSite=Lax; explicit cross-site
+mode uses SameSite=None and always Secure. See docs/SETUP.md for the hosting contract.
 
 Limits apply per client IP and per handler. Login allows 5 requests per
 minute, and signup, password recovery, and password updates allow 3 each.
@@ -1937,3 +1939,36 @@ MongoDB transactions require a replica set. These changes do not rewrite existin
   Other users' echo text and associated records remain stored but unavailable. Related
   Activity links are removed, and descendant caches are invalidated after commit.
   These rules apply to future deletions; previously detached echoes are not reconciled.
+
+## Activity visibility and authentication contract (2026-12-13)
+
+Activity list/read/read-all, REST unread counts, worker/socket delivery, and socket
+unread counts share one implementation. Hidden quote/echo IDs are excluded from
+Quote references, Comment references on those quotes, and metadata.quoteId or
+metadata.originalQuoteId (string and ObjectId forms). Quotes owned by a banned or
+bidirectionally blocked account are also excluded. Visibility is applied before
+pagination/counting and rechecked before realtime delivery, including transactional
+follow/reaction/echo/mention events. Stored notices remain available if the content
+becomes visible again; they are not destructively removed by these read filters.
+
+Socket events use the authenticated user room. notification:count is computed using
+the same query as GET /notification/unread-count after connection/registration,
+delivery, read/read-all, and dismissal. notification.created and the legacy
+notification:new alias remain available. Counts are snapshots; clients can refetch
+REST after external moderation/block/content changes. Cross-process realtime fan-out
+still requires a Socket.IO adapter; the persisted REST inbox remains authoritative.
+
+POST /auth/forgot-password returns HTTP 200 with the same generic message and empty
+data for registered and unregistered valid emails. Lookup and delivery run after
+acknowledgment so their latency and failure do not expose account existence. The
+existing 3/minute throttle remains. Lookup/provider failures are logged privately.
+Delivery is best effort in the API process, not a durable queue: a process restart
+can interrupt it, and a user can request another link. Reset tokens remain valid
+for 15 minutes and remain bound to the current password. Invalid service configuration
+fails equally for every email before lookup; invalid email syntax still returns 400.
+
+Production startup now requires explicit HTTPS CORS_ORIGINS, with no wildcard or
+Render-host fallback for web authentication. The same cookie options apply to login,
+refresh, logout, password updates and account deletion. cross-site mode requires an
+allowlisted Origin on cookie-bearing writes; originless native token-body requests
+remain supported. Browser privacy settings may still block third-party cookies.

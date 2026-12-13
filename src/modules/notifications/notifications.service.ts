@@ -1,3 +1,5 @@
+import Quote from '../../models/quote.model';
+import Comment from '../../models/comment.model';
 import { unavailableUserIds } from '../safety/visibility.util';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -71,23 +73,17 @@ export class NotificationsService {
         return false;
       }
 
-      const excluded = new Set(
-        (await unavailableUserIds(this.notificationModel.db, recipientId)).map(String)
-      );
-      if (excluded.has(String(notification.sender)) || excluded.has(recipientId)) return false;
-
-      const userSocketMap = this.getUserSocketMap();
-      const socketIds = userSocketMap.get(recipientId);
-
-      if (socketIds && socketIds.size > 0) {
-        socketIds.forEach(socketId => {
-          io.to(socketId).emit('notification.created', notification);
-          io.to(socketId).emit('notification:new', notification);
-        });
-        return true;
-      }
-
-      return false;
+      if (
+        !(await this.notificationModel.exists({
+          ...(await this.inboxFilter(recipientId)),
+          _id: notification._id,
+        }))
+      )
+        return false;
+      io.to('user:' + recipientId).emit('notification.created', notification);
+      io.to('user:' + recipientId).emit('notification:new', notification);
+      await this.emitUnreadCount(recipientId);
+      return true;
     } catch (error) {
       console.error('Error sending real-time notification:', error);
       return false;
@@ -126,7 +122,27 @@ export class NotificationsService {
 
   private async inboxFilter(userId: string) {
     const blocked = await unavailableUserIds(this.notificationModel.db, userId);
-    return { recipient: userId, isDeleted: false, sender: { $nin: blocked } };
+    // shortcut: visibility ID sets suit current volume; use indexed joins if these sets approach BSON limits.
+    const hiddenQuotes = await this.notificationModel.db.model(Quote.modelName).distinct('_id', {
+      $or: [{ isHiddenBySystem: true }, { creator: { $in: blocked } }],
+    });
+    const hiddenComments = hiddenQuotes.length
+      ? await this.notificationModel.db
+          .model(Comment.modelName)
+          .distinct('_id', { quote: { $in: hiddenQuotes } })
+      : [];
+    const quoteRefs = [...hiddenQuotes, ...hiddenQuotes.map(String)];
+    return {
+      recipient: blocked.some(id => String(id) === userId) ? { $exists: false } : userId,
+      isDeleted: false,
+      sender: { $nin: blocked },
+      $nor: [
+        { referenceType: 'Quote', referenceId: { $in: hiddenQuotes } },
+        { referenceType: 'Comment', referenceId: { $in: hiddenComments } },
+        { 'metadata.quoteId': { $in: quoteRefs } },
+        { 'metadata.originalQuoteId': { $in: quoteRefs } },
+      ],
+    };
   }
 
   async getNotifications(
@@ -181,9 +197,8 @@ export class NotificationsService {
       throw new BadRequestException('Invalid notification ID');
     try {
       const notification = await this.notificationModel.findOne({
+        ...(await this.inboxFilter(userId)),
         _id: notificationId,
-        recipient: userId,
-        isDeleted: false,
       });
 
       if (!notification) {
@@ -191,6 +206,7 @@ export class NotificationsService {
       }
 
       if (notification.isRead) {
+        await this.emitUnreadCount(userId);
         return notification;
       }
 
@@ -210,9 +226,8 @@ export class NotificationsService {
     try {
       const result = await this.notificationModel.updateMany(
         {
-          recipient: userId,
+          ...(await this.inboxFilter(userId)),
           isRead: false,
-          isDeleted: false,
         },
         { isRead: true }
       );
@@ -249,14 +264,7 @@ export class NotificationsService {
       }
 
       const unreadCount = await this.getUnreadCount(userId);
-      const userSocketMap = this.getUserSocketMap();
-      const socketIds = userSocketMap.get(userId);
-
-      if (socketIds && socketIds.size > 0) {
-        socketIds.forEach(socketId => {
-          io.to(socketId).emit('notification:count', { unreadCount });
-        });
-      }
+      io.to('user:' + userId).emit('notification:count', { unreadCount });
     } catch (error) {
       console.error('Error emitting unread count:', error);
     }

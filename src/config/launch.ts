@@ -53,6 +53,19 @@ export function transportSecurity(origins: string[]) {
       }
     }
 
+    const cookieWrite =
+      !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+      /(?:^|;\s*)refreshToken=/.test(req.headers.cookie || '');
+    if (process.env.WEB_AUTH_COOKIE_MODE === 'cross-site' && cookieWrite && !req.headers.origin) {
+      res.status(403).json({
+        success: false,
+        statusCode: 403,
+        message: 'Origin is required for cookie-authenticated writes',
+        errors: [],
+      });
+      return;
+    }
+
     if (
       !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
       req.headers.origin &&

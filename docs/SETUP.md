@@ -1431,3 +1431,43 @@ docker-compose ps        # Check status
   **Next Review**: November/December, 2026
 - **Approved By**: K.V.N.Rajasekhar (Qotes Eng. Team Head)
 - **Change History**: Initial version for Phase 1 production release
+
+### Web refresh hosting contract (2026-12-13)
+
+Set these before starting a production API. Startup fails if browser origins are
+missing, wildcard, or not HTTPS; fallback Render API origins do not satisfy this contract.
+
+```dotenv
+CORS_ORIGINS=https://app.example.com
+WEB_AUTH_COOKIE_MODE=same-site
+```
+
+- Recommended: serve Expo Web at https://app.example.com and the API at
+  https://api.example.com (or proxy the API under the web origin). These share the
+  same HTTPS site. The default same-site mode sends a host-only HttpOnly,
+  SameSite=Lax cookie; Secure is enabled in production. Different ports/origins
+  still require the exact browser origin in CORS_ORIGINS and credentials enabled.
+- If the browser app and API are on different sites, explicitly set
+  WEB_AUTH_COOKIE_MODE=cross-site. Cookies then use SameSite=None; Secure; HttpOnly,
+  including during local testing, so both endpoints need HTTPS. Keep CORS_ORIGINS
+  restricted to exact trusted HTTPS browser origins. Cookie-bearing write requests
+  without Origin or from an unlisted/null Origin return 403 before handlers run.
+  Native requests using token bodies without cookies do not require Origin.
+- The existing app already sends credentials with requests. Do not copy native
+  refresh-token storage into browser JavaScript. Cookies stay host-only (no Domain
+  option), path=/, with the existing seven-day lifetime. Login/refresh set and
+  logout/password-update/account-deletion clear the same configured cookie.
+- Third-party cookie blocking can still prevent cross-site refresh even with correct
+  CORS and SameSite=None. A same-site custom domain/reverse proxy is the reliable
+  hosting option. After changing hosting/cookie mode, verify login, page reload,
+  refresh rotation and logout in actual supported browsers; users may need to sign
+  in again when the API host changes. Configure trusted proxy IPs/CIDRs separately.
+
+References: [MDN SameSite and third-party cookies](https://developer.mozilla.org/en-US/docs/Web/Privacy/Guides/Third-party_cookies)
+and [credentialed CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS).
+
+Password recovery now acknowledges all valid addresses generically. Check server
+logs and Brevo delivery status for operational failures; the HTTP response never
+confirms account existence or delivery. Delivery runs in process and may be lost
+on restart; use the existing retry flow to request a new link. Set LOCALHOST to the
+public HTTPS reset-page origin and configure JWT_SECRET and BREVO_API_KEY.
