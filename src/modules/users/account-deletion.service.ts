@@ -1,3 +1,4 @@
+import { hideDependentEchoes } from '../quotes/echo-deletion.util';
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -123,17 +124,7 @@ export class AccountDeletionService {
           { session }
         );
       }
-      // Hide empty requotes when their original content is gone.
-      await quotes.updateMany(
-        { parentQuoteId: { $in: quoteIds }, text: { $in: ['', null] } },
-        { $set: { isHiddenBySystem: true } },
-        { session }
-      );
-      await quotes.updateMany(
-        { parentQuoteId: { $in: quoteIds }, creator: { $ne: id } },
-        { $set: { isRequote: false }, $unset: { parentQuoteId: 1 } },
-        { session }
-      );
+      const hiddenEchoIds = await hideDependentEchoes(quotes, quoteIds, session);
       await quotes.deleteMany({ creator: id }, { session });
       await items.deleteMany(
         { $or: [{ collectionId: { $in: collectionIds } }, { quoteId: { $in: quoteIds } }] },
@@ -154,13 +145,18 @@ export class AccountDeletionService {
       await comments.updateMany({ likes: id }, { $pull: { likes: id } }, { session });
 
       const contentIds = [id, ...quoteIds, ...commentIds];
+      const affectedQuoteIds = [...quoteIds, ...hiddenEchoIds];
+      const echoCommentIds = await comments
+        .distinct('_id', { quote: { $in: hiddenEchoIds } })
+        .session(session);
       await db.model('Notification').deleteMany(
         {
           $or: [
             { recipient: id },
             { sender: id },
-            { referenceId: { $in: contentIds } },
-            { 'metadata.originalQuoteId': { $in: quoteIds.map(String) } },
+            { referenceId: { $in: [...contentIds, ...hiddenEchoIds, ...echoCommentIds] } },
+            { 'metadata.originalQuoteId': { $in: affectedQuoteIds.map(String) } },
+            { 'metadata.quoteId': { $in: affectedQuoteIds.map(String) } },
           ],
         },
         { session }
@@ -200,10 +196,19 @@ export class AccountDeletionService {
       await db.model('ReportStats').deleteMany({ targetId: { $in: contentIds } }, { session });
       await db.model('Token').deleteMany({ userId: id }, { session });
 
-      return { user, quoteIds, collectionIds, edges, decrements, survivingQuoteComments };
+      return {
+        user,
+        quoteIds,
+        hiddenEchoIds,
+        collectionIds,
+        edges,
+        decrements,
+        survivingQuoteComments,
+      };
     });
 
     this.cache.emitUserDeleted(userId);
+    for (const id of removed.hiddenEchoIds) this.cache.emitQuoteUpdated(String(id));
     for (const comment of removed.survivingQuoteComments)
       this.cache.emitQuoteUpdated(String(comment.quote));
     for (const quoteId of removed.quoteIds) this.cache.emitQuoteDeleted(String(quoteId), userId);

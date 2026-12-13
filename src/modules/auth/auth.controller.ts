@@ -1,3 +1,4 @@
+import { avatarUploadOptions, CleanupAvatarUpload } from '../../infrastructure/media/avatar-upload';
 import {
   Controller,
   Post,
@@ -10,19 +11,10 @@ import {
   HttpStatus,
   UseInterceptors,
   UnauthorizedException,
-  CallHandler,
-  ExecutionContext,
-  Injectable,
-  NestInterceptor,
 } from '@nestjs/common';
 import { Response } from 'express';
 import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
-import { unlink } from 'fs/promises';
-import { randomUUID } from 'crypto';
-import { catchError } from 'rxjs/operators';
 import { AuthService } from './auth.service';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -43,33 +35,6 @@ import {
 import bcrypt from 'bcryptjs';
 import { getAccessToken } from './strategies/jwt.strategy';
 import { REFRESH_TOKEN_TTL_SECONDS } from './auth-session.store';
-
-// Multer configuration for file uploads
-const multerConfig = {
-  storage: diskStorage({
-    destination: './uploads',
-    filename: (
-      req: Express.Request,
-      file: Express.Multer.File,
-      cb: (error: Error | null, filename: string) => void
-    ) => {
-      cb(null, `${randomUUID()}${extname(file.originalname)}`);
-    },
-  }),
-};
-
-@Injectable()
-class CleanupRejectedSignupUpload implements NestInterceptor {
-  intercept(context: ExecutionContext, next: CallHandler) {
-    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    return next.handle().pipe(
-      catchError(async error => {
-        if (request.file?.path) await unlink(request.file.path).catch(() => {});
-        throw error;
-      })
-    );
-  }
-}
 
 @Controller('auth')
 @UseGuards(ThrottlerGuard)
@@ -152,7 +117,7 @@ export class AuthController {
 
   @Post('signup')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
-  @UseInterceptors(CleanupRejectedSignupUpload, FileInterceptor('avatar', multerConfig))
+  @UseInterceptors(CleanupAvatarUpload, FileInterceptor('avatar', avatarUploadOptions))
   async signup(@Req() req: AuthenticatedRequest, @Body() body: SignupDto) {
     const { username, email, password, firstName, lastName, bio } = body;
     const avatarFile = req.file || null;

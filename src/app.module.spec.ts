@@ -1,3 +1,6 @@
+import { readdir } from 'fs/promises';
+import { SafetyService } from './modules/safety/safety.service';
+import { PreferencesService } from './modules/preferences/preferences.service';
 import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { Global, INestApplication, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -187,8 +190,11 @@ describe('AppModule route wiring', () => {
       jest.spyOn(app.get(AuthService), 'login').mockResolvedValue(null),
       jest.spyOn(app.get(QuotesService), 'createQuote').mockResolvedValue({} as any),
       jest.spyOn(app.get(CollectionsService), 'addItem').mockResolvedValue({} as any),
-      jest.spyOn(app.get(UsersService), 'toggleFollow').mockResolvedValue({} as any),
+      jest.spyOn(app.get(UsersService), 'setFollow').mockResolvedValue({} as any),
       jest.spyOn(app.get(ReactionsService), 'toggleReaction').mockResolvedValue({} as any),
+      jest.spyOn(app.get(SafetyService), 'setBlock').mockResolvedValue({} as any),
+      jest.spyOn(app.get(SafetyService), 'report').mockResolvedValue({} as any),
+      jest.spyOn(app.get(PreferencesService), 'savePreference').mockResolvedValue({} as any),
     ];
     try {
       const base = await app.getUrl();
@@ -201,8 +207,11 @@ describe('AppModule route wiring', () => {
         ['/auth/login', 5, { identifier: 'test', password: 'test' }],
         ['/quote', 10, { text: 'A valid sample quote' }],
         ['/collections/default/items', 20, { quoteId: '507f1f77bcf86cd799439011' }],
-        ['/user/follow/target', 20, {}],
+        ['/user/follow/target', 20, { followed: true }],
         ['/reaction/quote/toggle', 20, { type: 'clap' }],
+        ['/safety/block/507f1f77bcf86cd799439011', 20, {}],
+        ['/safety/report', 10, { targetType: 'quote', targetId: '507f1f77bcf86cd799439011', reason: 'Spam' }],
+        ['/preferences/not-interested', 10, { type: 'QUOTE', targetId: '507f1f77bcf86cd799439011' }],
       ] as const) {
         for (let attempt = 0; attempt <= limit; attempt++) {
           const route = path === '/user/follow/target' && attempt % 2 === 0
@@ -215,7 +224,7 @@ describe('AppModule route wiring', () => {
             expect(await response.json()).toMatchObject({ success: false, errors: [], meta: { retryAfter: 60 } });
           } else {
             await response.text();
-            expect(response.status).toBe(path === '/auth/login' ? 401 : path === '/quote' || path.includes('/collections') ? 201 : 200);
+            expect(response.status).toBe(path === '/auth/login' ? 401 : path === '/quote' || path.includes('/collections') || path === '/safety/report' || path === '/preferences/not-interested' ? 201 : 200);
           }
         }
       }
@@ -351,4 +360,71 @@ describe('AppModule route wiring', () => {
       accessActive.mockRestore();
     }
   });
+  it('rejects unbounded pages and follow bodies before calling services', async () => {
+    const auth = jest.spyOn(JwtAuthGuard.prototype, 'canActivate').mockImplementation(async (context: any) => {
+      context.switchToHttp().getRequest().user = { id: '507f1f77bcf86cd799439011', userId: '507f1f77bcf86cd799439011' }; return true;
+    });
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    const follow = jest.spyOn(app.get(UsersService), 'setFollow').mockResolvedValue({ followed: true, message: 'Followed', followerCount: 1, followingCount: 1 });
+    try {
+      const base = await app.getUrl();
+      for (const route of ['/user/suggested/public', '/user/me/followers', '/user/me/following', '/user/507f1f77bcf86cd799439011/requotes', '/notification']) {
+        for (const limit of ['0', '51', '1.5', '2oops', 'Infinity', '']) {
+          const response = await fetch(base + route + '?limit=' + limit);
+          expect([route, limit, response.status]).toEqual([route, limit, 400]);
+          await response.text();
+        }
+      }
+      for (const route of ['/preferences/not-interested', '/safety/blocks', '/notification']) {
+        const response = await fetch(base + route + '?cursor=' + 'x'.repeat(513));
+        expect(response.status).toBe(400); await response.text();
+      }
+      const invalidUnread = await fetch(base + '/notification?unreadOnly=yes');
+      expect(invalidUnread.status).toBe(400); await invalidUnread.text();
+      for (const body of [{}, { followed: 'true' }, { followed: 1 }, { followed: null }]) {
+        const response = await fetch(base + '/user/507f1f77bcf86cd799439012/follow', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        expect(response.status).toBe(400); await response.text();
+      }
+      expect(follow).not.toHaveBeenCalled();
+      const valid = await fetch(base + '/user/follow/507f1f77bcf86cd799439012', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ followed: true }) });
+      expect(valid.status).toBe(200); await valid.text();
+      expect(follow).toHaveBeenCalledWith('507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012', true);
+      const preferences = await fetch(base + '/user/507f1f77bcf86cd799439011/preferences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ categories: Array.from({ length: 51 }, (_, i) => String(i)) }) });
+      expect(preferences.status).toBe(400); await preferences.text();
+    } finally { auth.mockRestore(); follow.mockRestore(); }
+  });
+
+  it('validates multipart avatars, cleans rejected files, and throttles avatar attempts', async () => {
+    const auth = jest.spyOn(JwtAuthGuard.prototype, 'canActivate').mockImplementation(async (context: any) => {
+      context.switchToHttp().getRequest().user = { id: '507f1f77bcf86cd799439011', userId: '507f1f77bcf86cd799439011' }; return true;
+    });
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    try {
+      const base = await app.getUrl();
+      const before = await readdir('./uploads');
+      for (const [type, bytes, field, expected] of [
+        ['image/svg+xml', Buffer.from('<svg/>'), 'avatar', 400],
+        ['image/png', Buffer.from('spoofed image'), 'avatar', 400],
+        ['image/png', Buffer.alloc(5 * 1024 * 1024 + 1), 'avatar', 413],
+        ['image/png', Buffer.from('image'), 'unexpected', 400],
+      ] as const) {
+        const form = new FormData(); form.append(field, new Blob([bytes], { type }), 'avatar.png');
+        const response = await fetch(base + '/user/avatar', { method: 'PUT', body: form });
+        expect([type, field, response.status]).toEqual([type, field, expected]); await response.text();
+      }
+      const signup = new FormData(); signup.append('avatar', new Blob([Buffer.from('image')], { type: 'image/png' }), 'avatar.png');
+      const rejected = await fetch(base + '/auth/signup', { method: 'POST', body: signup });
+      expect(rejected.status).toBe(400); await rejected.text();
+      expect(await readdir('./uploads')).toEqual(before);
+      let attempts = 0;
+      jest.mocked(redis.eval).mockImplementation(async () => [++attempts, 3600000]);
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const response = await fetch(base + '/user/avatar', { method: 'PUT' });
+        expect(response.status).toBe(attempt === 5 ? 429 : 400);
+        if (attempt === 5) expect(response.headers.get('Retry-After')).toBe('3600');
+        await response.text();
+      }
+    } finally { auth.mockRestore(); }
+  }, 30000);
+
 });

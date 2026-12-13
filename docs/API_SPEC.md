@@ -394,7 +394,7 @@ of the same creator’s 100 most recent originals.
 ### 3.2 Get Quote by ID
 
 **Endpoint**: `GET /quote/:id`  
-**Authentication**: Bearer JWT
+**Authentication**: Optional Bearer JWT (guest reads allowed)
 **Rate Limit**: 30 requests per minute
 
 **Request Parameters**:
@@ -442,7 +442,7 @@ of the same creator’s 100 most recent originals.
 ### 3.3 Get All Quotes (Paginated)
 
 **Endpoint**: `GET /quote`  
-**Authentication**: Bearer JWT  
+**Authentication**: Optional Bearer JWT (guest reads allowed)
 **Rate Limit**: 30 requests per minute
 
 The response returns `data.quotes` and `data.pagination`. Results sort by
@@ -650,7 +650,7 @@ feeds or user requote lists.
 ### 4.1 Global Feed
 
 **Endpoint**: `GET /feed/global`  
-**Authentication**: Bearer JWT  
+**Authentication**: Optional Bearer JWT (guest reads allowed)
 **Rate Limit**: 30 requests per minute
 
 `GET /feed` is a compatibility alias and shares the same rate limit. Feed
@@ -825,7 +825,7 @@ case-insensitive category match.
 ### 4.4 User Quotes Feed
 
 **Endpoint**: `GET /feed/q/:targetuserId`  
-**Authentication**: Bearer JWT  
+**Authentication**: Optional Bearer JWT (guest reads allowed)
 **Rate Limit**: 30 requests per minute
 
 **Request Parameters**:
@@ -885,13 +885,38 @@ case-insensitive category match.
 
 ---
 
-### Quote viewer state
+### Quote viewer state and echoes
 
-The signed-in feed, quote detail, and bookmark item routes include
-`userReaction` (the canonical reaction type or `null`), `isSaved`
-(whether the quote is in the viewer's Bookmarks), and `echoId` (the ID of
-the viewer's requote or `null`). Feed and bookmark responses use
-`pagination: { cursor, hasMore }`. Quote responses omit generated image URLs.
+Quote detail, feeds, search, bookmarks, user requotes, and create/update responses use the same
+quote serializer. Creators expose only public identity fields; historical image fields are omitted.
+The five canonical reaction counts are always present. Guests receive `userReaction: null`,
+`isSaved: false`, and `echoId: null`. Signed-in state belongs to the requesting viewer.
+
+An echo preserves its own `_id`, creator, text/commentary, and immediate `parentQuoteId`, and adds:
+
+- `parent`: the original non-echo quote with its public creator, reaction counts and its own
+  viewer state, or `null` if the original cannot be exposed.
+- `parentUnavailable`: `false` when the original is returned, otherwise `true`.
+
+Echoes of echoes resolve to the original without recursively nesting response objects.
+Originals hidden by moderation, belonging to banned accounts, or blocked in either direction
+are never embedded. Missing originals and cyclic ancestry also return the unavailable state.
+Ancestry resolution is bounded at 20 parents; deeper legacy chains return the same state.
+Clients must render an unavailable-original state when `parentUnavailable` is true instead
+of treating absent original content as an empty quote. The echo's own visible commentary remains intact.
+
+Public reads are `GET /feed` (alias `/feed/global`), `GET /feed/q/:targetuserId`,
+`GET /quote`, and `GET /quote/:id`, alongside the existing public profile/search/comment reads.
+A supplied invalid, expired, banned or revoked bearer token is rejected with 401; it does not
+silently fall back to guest access. Following/Discover feeds, `GET /quote/me`, and all writes
+remain authenticated.
+
+Banned creators are excluded from quote/feed/bookmark queries before pagination; banned profiles,
+profile feeds and social-graph targets return 404. Banned accounts are omitted from suggestions,
+reaction-user lists, Activity lists and unread counts. Private block-management rows retain only an
+unavailable-account placeholder when their target is banned. Private exclusion labels do not expose
+banned accounts or hidden/banned/blocked quote text. REST and socket unread counts use the same rule.
+Historical aggregate reaction/comment counters are not rewritten by these read filters.
 
 ## 5. Reactions
 
@@ -1062,16 +1087,18 @@ request's `cursor`. The final page returns `cursor: null`.
 
 ## 7. Social
 
-### 7.1 Toggle Follow
+### 7.1 Set Follow State
 
 **Endpoint**: `POST /user/:id/follow`  
 **Authentication**: Bearer JWT  
 **Rate Limit**: 20 requests per minute
 
 `POST /user/follow/:id` is a compatibility alias with the same response and
-rate limit. The endpoint toggles state, so a retry can reverse the first
-request. `followerCount` belongs to the target and `followingCount` belongs
-to the authenticated user.
+rate limit. Send a required JSON body `{ "followed": true }` to follow or
+`{ "followed": false }` to unfollow. Repeating the same desired state preserves
+that state, counters, and Activity notices. Missing/non-boolean `followed` returns 400.
+`followerCount` belongs to the target and `followingCount` to the authenticated user.
+Clients that previously sent an empty toggle request must update with this server.
 
 **Request Parameters**:
 
@@ -1113,7 +1140,7 @@ to the authenticated user.
 ```typescript
 {
   cursor?: string;     // Optional, pagination cursor
-  limit?: number;     // Optional, default 20, max 100
+  limit?: number;     // Optional, default 20, max 50
 }
 ```
 
@@ -1158,7 +1185,7 @@ to the authenticated user.
 ```typescript
 {
   cursor?: string;     // Optional, pagination cursor
-  limit?: number;     // Optional, default 20, max 100
+  limit?: number;     // Optional, default 20, max 50
 }
 ```
 
@@ -1424,7 +1451,7 @@ an unknown target returns `404`, and a duplicate report returns `409`.
 
 ```
 multipart/form-data
-avatar: File (image/*, max 5MB)
+avatar: File (image/jpeg or image/png, max 5 MiB)
 ```
 
 **Success Response (200)**:
@@ -1442,7 +1469,9 @@ avatar: File (image/*, max 5MB)
 
 **Error Responses**:
 
-- `400`: Invalid file format or size
+- `400`: Unsupported or corrupt image
+- `413`: Image exceeds 5 MiB
+- `409`: Avatar changed or account became unavailable; refresh before retrying
 - `401`: Invalid authentication token
 
 ### 8.5 Get Suggested Users
@@ -1455,7 +1484,7 @@ avatar: File (image/*, max 5MB)
 
 ```typescript
 {
-  limit?: number;     // Optional, default 8, max 20
+  limit?: number;     // Optional, default 8, max 50
 }
 ```
 
@@ -1489,7 +1518,7 @@ avatar: File (image/*, max 5MB)
 `DELETE /user/profile/me` requires a Bearer JWT and returns `204`.
 It deletes the account and owned content, removes bookmarks and other
 account activity, revokes refresh tokens, and clears the refresh cookie.
-Other users' replies and requotes are detached from deleted content.
+Other users' replies are detached from deleted comments. All descendant echoes are hidden without changing their text or ancestry.
 Avatar removal from Cloudinary is best effort after the database commit.
 
 ---
@@ -1877,3 +1906,34 @@ Existing moderation decisions remain in force after a reporter deletes their acc
 Follower/following lists preserve public lean user fields and omit missing, banned or blocked members.
 Standalone notification, scheduled and content-sync workers connect to MongoDB before processing jobs.
 MongoDB transactions require a replica set. These changes do not rewrite existing production data.
+
+## Avatar safety, request bounds, and deletion policy (2026-12-12)
+
+- Signup and PUT /user/avatar accept one multipart field named `avatar`: JPEG or PNG,
+  at most 5 MiB. MIME and file signatures must agree; Cloudinary must decode the image
+  before its URL is saved. Unsupported/corrupt images return 400; oversized files return 413. Multipart fields are limited to 10 fields, 16 KiB per field, and 11 total parts.
+- Avatar replacement uploads first, then commits a compare-and-set database transaction
+  against the previous URL, then removes the old image. Concurrent replacement/account
+  deletion returns 409 and cleans the unused upload. Definite database failure preserves
+  the old image and compensates the new upload. An unknown transaction commit outcome
+  retains the new image to avoid deleting an image the account may reference; cleanup
+  failures are logged and do not undo a committed replacement. Temporary files are cleaned
+  on success and rejection. PUT /user/avatar permits 5 attempts per hour.
+- User suggestion pages accept integer limit 1–50 (default 8). Following, followers,
+  echoes, and Activity pages accept integer limit 1–50 (default 20). Cursors are at most
+  512 characters. Empty, partial, fractional and out-of-range limits return 400.
+  Activity unreadOnly accepts only `true` or `false`.
+- User routes have the shared default 100 requests/minute except explicit overrides:
+  profile/preferences writes and preference reads 10/minute; follow state 20/minute;
+  avatar replacement 5/hour. Safety and exclusion lists default to 30/minute; block and
+  unblock 20/minute; report and exclusion save 10/minute; exclusion delete 20/minute.
+  Redis-backed limits return 429 and Retry-After and count rejected attempts as well.
+- Preference categories allow 50 unique strings (100 characters each), hashtags and
+  authors 100 unique strings each (128 characters each). Quote author/category are at
+  most 100 characters; taggedUsers allows 20 unique account IDs. Login identifier is
+  at most 254 characters, existing passwords 1024 characters, body refresh tokens 4096.
+- Deleting a quote or its owner's account hides every descendant echo, including echoes
+  with commentary, without detaching ancestry or converting an echo to an original.
+  Other users' echo text and associated records remain stored but unavailable. Related
+  Activity links are removed, and descendant caches are invalidated after commit.
+  These rules apply to future deletions; previously detached echoes are not reconciled.

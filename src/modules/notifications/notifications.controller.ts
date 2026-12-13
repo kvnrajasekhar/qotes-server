@@ -1,3 +1,4 @@
+import { NotificationsPageDto } from './notifications.dto';
 import {
   Controller,
   UseInterceptors,
@@ -10,7 +11,6 @@ import {
   Request,
   Post,
   HttpCode,
-  BadRequestException,
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { NotificationsService } from './notifications.service';
@@ -28,24 +28,13 @@ export class NotificationsController {
   @Throttle({ default: { limit: 100, ttl: 60000 } })
   async getNotifications(
     @Request() req: AuthenticatedRequest,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string,
-    @Query('unreadOnly') unreadOnly?: string
+    @Query() { cursor, limit, unreadOnly }: NotificationsPageDto
   ) {
-    const userId = req.user?.id;
-    const parsedLimit = limit === undefined ? 20 : Number(limit);
-    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 50) {
-      throw new BadRequestException('limit must be an integer between 1 and 50');
-    }
-    if (unreadOnly !== undefined && !['true', 'false'].includes(unreadOnly))
-      throw new BadRequestException('unreadOnly must be true or false');
-    const parsedUnreadOnly =
-      typeof unreadOnly === 'string' ? unreadOnly.toLowerCase() === 'true' : Boolean(unreadOnly);
-
+    const userId = req.user.id;
     const result = await this.notificationsService.getNotifications(userId, {
-      cursor: typeof cursor === 'string' ? cursor : null,
-      limit: parsedLimit,
-      unreadOnly: parsedUnreadOnly,
+      cursor,
+      limit,
+      unreadOnly: unreadOnly === 'true',
     });
 
     return {

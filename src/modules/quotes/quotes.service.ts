@@ -1,3 +1,4 @@
+import { hideDependentEchoes } from './echo-deletion.util';
 import { INotification } from '../../models/notification.model';
 import { writeActivity, publishActivity } from '../notifications/activity.util';
 import {
@@ -284,29 +285,15 @@ export class QuotesService {
 
     const hiddenIds = await this.quoteModel.db.transaction(async session => {
       await this.safety.lockActiveUser(creator, session);
-      let parentIds = [quote._id];
-      const descendantIds = [];
+      const descendantIds = await hideDependentEchoes(this.quoteModel, [quote._id], session);
       const db = this.quoteModel.db;
-      while (parentIds.length) {
-        const children = await this.quoteModel
-          .find({ parentQuoteId: { $in: parentIds } })
-          .select('_id')
-          .session(session)
-          .lean();
-        parentIds = children.map(child => child._id);
-        descendantIds.push(...parentIds);
-      }
-      if (descendantIds.length) {
-        await this.quoteModel.updateMany(
-          { _id: { $in: descendantIds } },
-          { $set: { isHiddenBySystem: true } },
-          { session }
-        );
-      }
       const result = await this.quoteModel.deleteOne({ _id: quote._id, creator }, { session });
       if (!result.deletedCount) throw new NotFoundException('Quote not found');
       const comments = db.model('Comment');
-      const commentIds = await comments.distinct('_id', { quote: quote._id }).session(session);
+      const affectedQuoteIds = [quote._id, ...descendantIds];
+      const commentIds = await comments
+        .distinct('_id', { quote: { $in: affectedQuoteIds } })
+        .session(session);
       await comments.deleteMany({ quote: quote._id }, { session });
       await db.model('Reaction').deleteMany({ quote: quote._id }, { session });
       await db.model('ReactionToggle').deleteMany({ quote: quote._id }, { session });
@@ -324,8 +311,8 @@ export class QuotesService {
         {
           $or: [
             { referenceId: { $in: [quote._id, ...descendantIds, ...commentIds] } },
-            { 'metadata.quoteId': String(quote._id) },
-            { 'metadata.originalQuoteId': String(quote._id) },
+            { 'metadata.quoteId': { $in: affectedQuoteIds.map(String) } },
+            { 'metadata.originalQuoteId': { $in: affectedQuoteIds.map(String) } },
           ],
         },
         { session }

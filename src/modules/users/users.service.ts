@@ -1,3 +1,4 @@
+import { unknownAvatarCommit, validateAvatar } from '../../infrastructure/media/avatar-upload';
 import { INotification } from '../../models/notification.model';
 import { writeActivity, publishActivity } from '../notifications/activity.util';
 import { SafetyService } from '../safety/safety.service';
@@ -8,6 +9,7 @@ import {
   BadRequestException,
   ConflictException,
   Inject,
+  Logger,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, isObjectIdOrHexString, Model, Types } from 'mongoose';
@@ -32,6 +34,7 @@ function preferenceArrays(preferences?: IUser['preferences']) {
 
 @Injectable()
 export class UsersService {
+  private readonly logger = new Logger(UsersService.name);
   constructor(
     @InjectModel('User') private readonly userModel: Model<IUser>,
     @InjectModel('Follow') private readonly followModel: Model<IFollow>,
@@ -146,47 +149,64 @@ export class UsersService {
   }
 
   async updateUserAvatar(userId: string, avatarFile: Express.Multer.File) {
-    let newAvatarUrl: string;
-    const filePath = avatarFile.path;
-
-    const user = await this.userModel.findById(userId).select('avatarUrl');
-    if (!user) {
-      throw new NotFoundException('User not found.');
-    }
-
+    let newAvatarUrl: string | undefined;
+    let committed = false;
     try {
-      newAvatarUrl = await this.cloudinaryService.uploadImage(filePath);
-
-      if (user.avatarUrl) {
-        const oldPublicId = this.cloudinaryService.getPublicIdFromUrl(user.avatarUrl);
-
-        if (oldPublicId) {
-          await this.cloudinaryService.deleteImage(oldPublicId);
-        }
-      }
-
-      const updatedUser = await this.userModel.findByIdAndUpdate(
-        userId,
-        { $set: { avatarUrl: newAvatarUrl } },
-        { new: true, select: '-password' }
-      );
-
-      await fs.unlink(filePath);
-
-      // Invalidate user cache after avatar update
-      this.cacheInvalidation.emitUserUpdated(userId);
-
-      return updatedUser;
-    } catch (error: unknown) {
-      if (filePath) {
-        await fs.unlink(filePath).catch(err => console.error('Cleanup error:', err));
-      }
-      if (error instanceof Error) {
-        throw error;
-      }
-      throw Object.assign(new Error('An unexpected error occurred while updating user avatar'), {
-        cause: error,
+      await validateAvatar(avatarFile);
+      const user = await this.userModel
+        .findOne({ _id: userId, isBanned: { $ne: true } })
+        .select('avatarUrl')
+        .lean();
+      if (!user) throw new NotFoundException('User not found');
+      newAvatarUrl = await this.cloudinaryService.uploadImage(avatarFile.path);
+      const updated = await this.userModel.db.transaction(async session => {
+        const result = await this.userModel
+          .findOneAndUpdate(
+            {
+              _id: userId,
+              isBanned: { $ne: true },
+              avatarUrl: user.avatarUrl ?? { $in: ['', null] },
+            },
+            { $set: { avatarUrl: newAvatarUrl } },
+            { session, new: true, runValidators: true, projection: { avatarUrl: 1 } }
+          )
+          .lean();
+        if (!result)
+          throw new ConflictException(
+            'Avatar changed or account is unavailable. Refresh before retrying.'
+          );
+        return result;
       });
+      committed = true;
+      this.cacheInvalidation.emitUserUpdated(userId);
+      if (user.avatarUrl && user.avatarUrl !== newAvatarUrl)
+        await this.removeAvatar(user.avatarUrl);
+      return updated;
+    } catch (error) {
+      const unknownCommit = unknownAvatarCommit(error);
+      if (newAvatarUrl && !committed && !unknownCommit) await this.removeAvatar(newAvatarUrl);
+      if (unknownCommit)
+        this.logger.warn(
+          'Avatar commit outcome is unknown; retaining uploaded image to avoid deleting a referenced avatar'
+        );
+      throw error;
+    } finally {
+      await fs.unlink(avatarFile.path).catch(error => {
+        if (error?.code !== 'ENOENT')
+          this.logger.warn('Could not clean up temporary avatar file', error);
+      });
+    }
+  }
+
+  private async removeAvatar(url: string) {
+    const publicId =
+      this.cloudinaryService.getPublicIdFromUrl(url) ??
+      this.cloudinaryService.getPublicIdFromUrl(url, 'quotes-app/avatars');
+    if (!publicId) return;
+    try {
+      await this.cloudinaryService.deleteImage(publicId);
+    } catch (error) {
+      this.logger.warn('Avatar image cleanup failed', error);
     }
   }
 
@@ -197,6 +217,8 @@ export class UsersService {
     userId?: string | null;
     limit?: number;
   }) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50)
+      throw new BadRequestException('limit must be between 1 and 50');
     if (!userId) {
       return await this.userModel
         .find({ isBanned: { $ne: true } })
@@ -254,14 +276,16 @@ export class UsersService {
 
       return suggestions;
     };
-    const rows = blocked.length
-      ? await loadSuggestions()
-      : await this.userCache.getSuggestedUsers(userId, loadSuggestions);
+    const rows =
+      blocked.length || limit !== 8
+        ? await loadSuggestions()
+        : await this.userCache.getSuggestedUsers(userId, loadSuggestions);
     const excluded = new Set(blocked.map(String));
     return rows.filter(row => !excluded.has(String(row._id)));
   }
 
-  async toggleFollow(followerId: string, targetId: string) {
+  async setFollow(followerId: string, targetId: string, followed: boolean) {
+    if (typeof followed !== 'boolean') throw new BadRequestException('followed must be a boolean');
     if (!isObjectIdOrHexString(targetId)) throw new BadRequestException('Invalid user ID');
     targetId = targetId.toLowerCase();
     if (followerId === targetId) throw new BadRequestException('You cannot follow yourself.');
@@ -277,9 +301,16 @@ export class UsersService {
         throw new NotFoundException('User not found');
       }
       const filter = { follower: followerId, following: targetId };
-      const existing = await this.followModel.deleteOne(filter, { session });
-      if (!existing.deletedCount) await this.followModel.create([filter], { session });
-      const delta = existing.deletedCount ? -1 : 1;
+      let delta = 0;
+      if (followed) {
+        if (!(await this.followModel.exists(filter).session(session))) {
+          await this.followModel.create([filter], { session });
+          delta = 1;
+        }
+      } else {
+        const removed = await this.followModel.deleteOne(filter, { session });
+        delta = -removed.deletedCount;
+      }
       const follower = await this.userModel
         .findOneAndUpdate(
           { _id: followerId },
@@ -303,7 +334,7 @@ export class UsersService {
           referenceId: followerId,
           referenceType: 'User',
         });
-      else
+      else if (delta === -1)
         await this.followModel.db
           .model('Notification')
           .deleteMany(
@@ -311,7 +342,7 @@ export class UsersService {
             { session }
           );
       return {
-        followed: delta === 1,
+        followed,
         followerCount: target.stats.followerCount,
         followingCount: follower.stats.followingCount,
       };
@@ -336,6 +367,8 @@ export class UsersService {
     cursor?: string | null;
     limit?: number;
   }) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50)
+      throw new BadRequestException('limit must be between 1 and 50');
     if (!isObjectIdOrHexString(userId)) throw new BadRequestException('Invalid user ID');
     if (!(await this.userModel.exists({ _id: userId, isBanned: { $ne: true } })))
       throw new NotFoundException('User not found');

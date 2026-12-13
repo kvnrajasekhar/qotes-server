@@ -133,6 +133,7 @@ describe('AuthService (refresh token rotation)', () => {
   it('maps a concurrent duplicate email insert to a conflict', async () => {
     const insert = jest.fn().mockRejectedValue({ code: 11000, keyPattern: { email: 1 } });
     const User = Object.assign(jest.fn().mockImplementation(() => ({ save: insert })), {
+      db: { transaction: (fn: (session: object) => unknown) => fn({}) },
       findOne: jest.fn().mockReturnValue({
         select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
       }),

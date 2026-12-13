@@ -30,10 +30,12 @@ function IsNewPassword() {
 export class LoginDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(254)
   identifier: string;
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(1024)
   password: string;
 }
 
@@ -88,6 +90,7 @@ export class ResetPasswordDto {
 export class UpdatePasswordDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(1024)
   oldPassword: string;
 
   @IsNewPassword()
@@ -101,6 +104,7 @@ export class RefreshTokenDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
+  @MaxLength(4096)
   refreshToken?: string;
 }
 
@@ -108,6 +112,7 @@ export class LogoutDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
+  @MaxLength(4096)
   refreshToken?: string;
 }
 

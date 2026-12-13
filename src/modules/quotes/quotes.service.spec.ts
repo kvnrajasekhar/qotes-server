@@ -128,6 +128,18 @@ describe('quote API integrity and pagination', () => {
 
 
 describe('quote cleanup consistency', () => {
+  it('hides nested echoes and clears their Activity links without detaching commentary', async () => {
+    const { service, quotes, cleanup, session, invalidation } = setup();
+    const child = new Types.ObjectId();
+    const nested = new Types.ObjectId();
+    const rows = [[{ _id: child }], [{ _id: nested }], []];
+    quotes.find.mockImplementation(() => { const query = { select: () => query, session: () => query, lean: async () => rows.shift() ?? [] }; return query as never; });
+    await service.deleteQuote(id, creator);
+    expect(quotes.updateMany).toHaveBeenCalledWith({ _id: { $in: [child, nested] } }, { $set: { isHiddenBySystem: true } }, { session });
+    expect(invalidation.emitQuoteUpdated).toHaveBeenCalledWith(String(child));
+    expect(invalidation.emitQuoteUpdated).toHaveBeenCalledWith(String(nested));
+    expect(cleanup.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ $or: expect.arrayContaining([{ 'metadata.quoteId': { $in: [id, String(child), String(nested)] } }]) }), { session });
+  });
   it('cleans dependent data in the deletion transaction and decrements its parent echo count', async () => {
     const { service, quotes, quote, cleanup, session, invalidation } = setup();
     quote.parentQuoteId = new Types.ObjectId().toString();

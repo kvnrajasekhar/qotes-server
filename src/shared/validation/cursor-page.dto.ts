@@ -1,11 +1,11 @@
 import { Transform } from 'class-transformer';
 import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
-function asInteger({ value }: { value: unknown }) {
+export function asInteger({ value }: { value: unknown }) {
   return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
 }
 
-class CursorDto {
+export class CursorDto {
   @IsOptional()
   @IsString()
   @MaxLength(512)
@@ -33,4 +33,13 @@ export class FeedPageDto extends CursorDto {
   @IsString()
   @MaxLength(100)
   category?: string;
+}
+
+export class UserPageDto extends CursorDto {
+  @IsOptional()
+  @Transform(asInteger)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  limit?: number;
 }

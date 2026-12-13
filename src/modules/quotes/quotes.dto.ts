@@ -1,6 +1,7 @@
 import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsMongoId,
@@ -19,10 +20,12 @@ function trimText({ value }: { value: unknown }) {
 class QuoteFieldsDto {
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   author?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   category?: string;
 
   @ValidateIf((_body, value) => value !== undefined)
@@ -67,6 +70,8 @@ export class CreateQuoteDto extends QuoteFieldsDto {
   @ValidateIf((_body, value) => value !== undefined)
   @IsArray()
   @IsMongoId({ each: true })
+  @ArrayMaxSize(20)
+  @ArrayUnique()
   taggedUsers?: string[];
 }
 

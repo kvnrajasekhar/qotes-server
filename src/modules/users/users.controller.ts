@@ -1,3 +1,5 @@
+import { avatarUploadOptions, CleanupAvatarUpload } from '../../infrastructure/media/avatar-upload';
+import { UserPageDto } from '../../shared/validation/cursor-page.dto';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { AccountDeletionService } from './account-deletion.service';
 import type { Response } from 'express';
@@ -25,32 +27,19 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
 import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ResponseInterceptor } from '../../shared/interceptors/response.interceptor';
 import { AuthenticatedRequest } from '../../shared/interfaces/authenticated-request.interface';
-import { PreferencesUpdateDto, ProfileUpdateDto } from './users.dto';
-
-const multerConfig = {
-  storage: diskStorage({
-    destination: './uploads',
-    filename: (
-      req: Express.Request,
-      file: Express.Multer.File,
-      cb: (error: Error | null, filename?: string) => void
-    ) => {
-      const randomName = Array(32)
-        .fill(null)
-        .map(() => Math.round(Math.random() * 16).toString(16))
-        .join('');
-      cb(null, `${randomName}${extname(file.originalname)}`);
-    },
-  }),
-};
+import {
+  FollowStateDto,
+  PreferencesUpdateDto,
+  ProfileUpdateDto,
+  SuggestedUsersDto,
+} from './users.dto';
 
 @Controller('user')
+@UseGuards(ThrottlerGuard)
 @UseInterceptors(ResponseInterceptor)
 export class UsersController {
   constructor(
@@ -81,7 +70,7 @@ export class UsersController {
   }
 
   @Get(':id/preferences')
-  @UseGuards(JwtAuthGuard, ThrottlerGuard)
+  @UseGuards(JwtAuthGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async getPreferences(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const userId = req.user?.userId || req.user?.id;
@@ -91,7 +80,7 @@ export class UsersController {
 
   @Post(':id/preferences')
   @HttpCode(200)
-  @UseGuards(JwtAuthGuard, ThrottlerGuard)
+  @UseGuards(JwtAuthGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async updatePreferences(
     @Req() req: AuthenticatedRequest,
@@ -112,7 +101,7 @@ export class UsersController {
   }
 
   @Patch('profile/me')
-  @UseGuards(JwtAuthGuard, ThrottlerGuard)
+  @UseGuards(JwtAuthGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async updateProfile(@Req() req: AuthenticatedRequest, @Body() body: ProfileUpdateDto) {
     const userId = req.user?.userId || req.user?.id;
@@ -128,7 +117,8 @@ export class UsersController {
 
   @Put('avatar')
   @UseGuards(JwtAuthGuard)
-  @UseInterceptors(FileInterceptor('avatar', multerConfig))
+  @Throttle({ default: { limit: 5, ttl: 3600000 } })
+  @UseInterceptors(CleanupAvatarUpload, FileInterceptor('avatar', avatarUploadOptions))
   async updateAvatar(
     @Req() req: AuthenticatedRequest,
     @UploadedFile() avatarFile: Express.Multer.File
@@ -151,13 +141,12 @@ export class UsersController {
 
   @Get('suggested')
   @UseGuards(JwtAuthGuard)
-  async getSuggestedUsers(@Req() req: AuthenticatedRequest, @Query('limit') limit?: string) {
+  async getSuggestedUsers(@Req() req: AuthenticatedRequest, @Query() { limit }: SuggestedUsersDto) {
     const userId = req.user?.userId || req.user?.id || null;
-    const parsedLimit = parseInt(limit || '8', 10) || 8;
 
     const suggestedUsers = await this.usersService.getSuggestedUsers({
       userId,
-      limit: parsedLimit,
+      limit,
     });
 
     return {
@@ -169,12 +158,10 @@ export class UsersController {
   }
 
   @Get('suggested/public')
-  async getPublicSuggestedUsers(@Query('limit') limit?: string) {
-    const parsedLimit = parseInt(limit || '8', 10) || 8;
-
+  async getPublicSuggestedUsers(@Query() { limit }: SuggestedUsersDto) {
     const suggestedUsers = await this.usersService.getSuggestedUsers({
       userId: null,
-      limit: parsedLimit,
+      limit,
     });
 
     return {
@@ -200,13 +187,16 @@ export class UsersController {
   }
 
   @Post([':id/follow', 'follow/:id'])
-  @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
-  async toggleFollow(@Req() req: AuthenticatedRequest, @Param('id') targetId: string) {
+  async setFollow(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') targetId: string,
+    @Body() body: FollowStateDto
+  ) {
     const followerId = req.user?.userId || req.user?.id;
-    const result = await this.usersService.toggleFollow(followerId, targetId);
+    const result = await this.usersService.setFollow(followerId, targetId, body.followed);
 
     return {
       success: true,
@@ -222,17 +212,13 @@ export class UsersController {
 
   @Get('me/following')
   @UseGuards(JwtAuthGuard)
-  async getMyFollowing(
-    @Req() req: AuthenticatedRequest,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string
-  ) {
+  async getMyFollowing(@Req() req: AuthenticatedRequest, @Query() { cursor, limit }: UserPageDto) {
     const currentUserId = req.user?.userId || req.user?.id;
     const data = await this.usersService.getFollowing({
       userId: currentUserId,
       currentUserId,
       cursor,
-      limit: parseInt(limit || '20', 10) || 20,
+      limit,
     });
 
     return {
@@ -245,17 +231,13 @@ export class UsersController {
 
   @Get('me/followers')
   @UseGuards(JwtAuthGuard)
-  async getMyFollowers(
-    @Req() req: AuthenticatedRequest,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string
-  ) {
+  async getMyFollowers(@Req() req: AuthenticatedRequest, @Query() { cursor, limit }: UserPageDto) {
     const currentUserId = req.user?.userId || req.user?.id;
     const data = await this.usersService.getFollowers({
       userId: currentUserId,
       currentUserId,
       cursor,
-      limit: parseInt(limit || '20', 10) || 20,
+      limit,
     });
 
     return {
@@ -271,8 +253,7 @@ export class UsersController {
   async getRequotes(
     @Param('userId') userId: string,
     @Req() req: AuthenticatedRequest,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string
+    @Query() { cursor, limit }: UserPageDto
   ) {
     const currentUserId = req.user?.userId || req.user?.id;
     const targetUserId = userId === 'me' ? currentUserId : userId;
@@ -281,7 +262,7 @@ export class UsersController {
       userId: targetUserId,
       viewerId: currentUserId,
       cursor,
-      limit: parseInt(limit || '20', 10) || 20,
+      limit,
     });
 
     return {
@@ -297,15 +278,14 @@ export class UsersController {
   async getUserFollowers(
     @Param('userId') userId: string,
     @Req() req: AuthenticatedRequest,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string
+    @Query() { cursor, limit }: UserPageDto
   ) {
     const currentUserId = req.user?.userId || req.user?.id;
     const data = await this.usersService.getFollowers({
       userId,
       currentUserId,
       cursor,
-      limit: parseInt(limit || '20', 10) || 20,
+      limit,
     });
 
     return {
@@ -321,15 +301,14 @@ export class UsersController {
   async getUserFollowing(
     @Param('userId') userId: string,
     @Req() req: AuthenticatedRequest,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string
+    @Query() { cursor, limit }: UserPageDto
   ) {
     const currentUserId = req.user?.userId || req.user?.id;
     const data = await this.usersService.getFollowing({
       userId,
       currentUserId,
       cursor,
-      limit: parseInt(limit || '20', 10) || 20,
+      limit,
     });
 
     return {

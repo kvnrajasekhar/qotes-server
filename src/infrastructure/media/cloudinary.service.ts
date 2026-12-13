@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import cloudinary from '../../config/cloudinary.config';
 
 // unlinkAsync intentionally removed since not used; keep imports minimal
@@ -34,10 +35,19 @@ const cloudinaryService: CloudinaryService = {
         folder: folderName,
         transformation: [{ width: 300, height: 300, crop: 'fill', gravity: 'face' }],
         resource_type: 'image',
+        allowed_formats: ['jpg', 'png'],
       });
 
       return result.secure_url;
     } catch (error) {
+      if (
+        error?.http_code === 400 &&
+        /invalid image|unsupported image|image file format|invalid file format/i.test(
+          error?.message ?? ''
+        )
+      ) {
+        throw new BadRequestException('Avatar must be a valid JPEG or PNG image');
+      }
       console.error('Cloudinary Upload Error:', error);
       throw error;
     }
@@ -51,10 +61,11 @@ const cloudinaryService: CloudinaryService = {
     try {
       const result = await cloudinary.uploader.destroy(publicId);
       if (result.result !== 'ok' && result.result !== 'not found') {
-        console.warn(`Cloudinary deletion failed for ID ${publicId}: ${result.result}`);
+        throw new Error('Cloudinary did not confirm avatar deletion: ' + result.result);
       }
     } catch (error) {
       console.error(`Cloudinary deletion error for ID ${publicId}:`, error);
+      throw error;
     }
   },
 };

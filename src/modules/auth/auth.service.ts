@@ -1,3 +1,4 @@
+import { unknownAvatarCommit, validateAvatar } from '../../infrastructure/media/avatar-upload';
 import {
   Injectable,
   UnauthorizedException,
@@ -5,6 +6,7 @@ import {
   BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -112,6 +114,7 @@ export class AuthService {
 
       // 1. ONLY upload if a physical file path or buffer actually exists
       if (avatarFile && filePath) {
+        await validateAvatar(avatarFile);
         avatarUrl = await this.cloudinaryService.uploadImage(filePath);
       }
 
@@ -132,7 +135,7 @@ export class AuthService {
         isBanned: false,
       });
 
-      const savedUser = await newUser.save();
+      const savedUser = await this.userModel.db.transaction(session => newUser.save({ session }));
 
       // 3. Clean up temporary uploaded file if it was saved to disk
       if (filePath) {
@@ -148,11 +151,11 @@ export class AuthService {
         await fs.unlink(filePath).catch(() => {});
       }
 
-      if (avatarUrl) {
+      if (avatarUrl && !unknownAvatarCommit(error)) {
         const publicId = this.cloudinaryService.getPublicIdFromUrl(avatarUrl);
         if (publicId) await this.cloudinaryService.deleteImage(publicId).catch(() => {});
       }
-      if (error instanceof ConflictException) throw error;
+      if (error instanceof HttpException) throw error;
       const duplicate = error as { code?: number; keyPattern?: Record<string, number> };
       if (duplicate?.code === 11000) {
         if (duplicate.keyPattern?.username) throw new ConflictException('Username already exists');
