@@ -1,3 +1,4 @@
+import Block from './models/block.model';
 import cookieParser from 'cookie-parser';
 import { readdir } from 'fs/promises';
 import { SafetyService } from './modules/safety/safety.service';
@@ -505,6 +506,44 @@ describe('AppModule route wiring', () => {
         expect(refresh).toHaveBeenCalledTimes(1);
       }
     } finally { process.env = { ...original }; login.mockRestore(); refresh.mockRestore(); }
+  });
+
+  it('reads Activity and its unread count through the actual registered block model', async () => {
+    const viewer = new Types.ObjectId();
+    const blocked = new Types.ObjectId();
+    const hiddenQuote = new Types.ObjectId();
+    const hiddenComment = new Types.ObjectId();
+    const query = (rows: unknown[]) => {
+      const q = { select: () => q, session: () => q, populate: () => q, sort: () => q, limit: () => q, lean: async () => rows };
+      return q;
+    };
+    const notices = connection.model('Notification');
+    const count = jest.spyOn(notices, 'countDocuments').mockResolvedValue(0 as never);
+    const find = jest.spyOn(notices, 'find').mockReturnValue(query([]) as never);
+    const spies = [
+      count, find,
+      jest.spyOn(connection.model('User'), 'find').mockReturnValue(query([]) as never),
+      jest.spyOn(connection.model('Block'), 'find').mockReturnValue(query([{ blocker: viewer, blocked }]) as never),
+      jest.spyOn(connection.model('Quote'), 'distinct').mockResolvedValue([hiddenQuote] as never),
+      jest.spyOn(connection.model('Comment'), 'distinct').mockResolvedValue([hiddenComment] as never),
+      jest.spyOn(JwtAuthGuard.prototype, 'canActivate').mockImplementation(async (context: any) => {
+        context.switchToHttp().getRequest().user = { id: String(viewer), userId: String(viewer) }; return true;
+      }),
+    ];
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    try {
+      const base = await app.getUrl();
+      const unread = await fetch(base + '/notification/unread-count');
+      expect(unread.status).toBe(200);
+      expect(await unread.json()).toMatchObject({ data: { unreadCount: 0 } });
+      const activity = await fetch(base + '/notification');
+      expect(activity.status).toBe(200);
+      expect(await activity.json()).toMatchObject({ data: { notifications: [], pagination: { cursor: null, hasMore: false } } });
+      expect(count).toHaveBeenCalledWith(expect.objectContaining({ sender: { $nin: [blocked] }, $nor: expect.arrayContaining([{ referenceType: 'Quote', referenceId: { $in: [hiddenQuote] } }]) }));
+      expect((find.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ sender: { $nin: [blocked] } });
+      expect(connection.model(Block.modelName).collection.name).toBe('blocks');
+      expect(Block.collection.name).toBe('blocks');
+    } finally { spies.forEach(spy => spy.mockRestore()); }
   });
 
 });

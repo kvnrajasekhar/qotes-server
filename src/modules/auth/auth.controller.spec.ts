@@ -64,7 +64,7 @@ describe('AuthController', () => {
       expect('refreshToken' in result.data).toBe(false);
     });
 
-    it('returns refreshToken in JSON when X-Client-Platform is native', async () => {
+    it('returns refreshToken in JSON without cookies when X-Client-Platform is native', async () => {
       authService.login.mockResolvedValue({
         accessToken: 'access-123',
         refreshToken: 'refresh-123',
@@ -77,11 +77,7 @@ describe('AuthController', () => {
         { identifier: 'alice', password: 'secret' }
       );
 
-      expect(res.cookie).toHaveBeenCalledWith(
-        'refreshToken',
-        'refresh-123',
-        expect.objectContaining({ httpOnly: true })
-      );
+      expect(res.cookie).not.toHaveBeenCalled();
       expect(result.data).toEqual({
         accessToken: 'access-123',
         userId: 'user-1',
