@@ -16,6 +16,7 @@ interface IUser extends Document {
   username: string;
   email: string;
   password: string;
+  credentialVersion: number;
   firstName?: string;
   lastName?: string;
   bio: string;
@@ -44,6 +45,7 @@ const UserSchema = new Schema<IUser>(
       required: true,
       select: false,
     },
+    credentialVersion: { type: Number, default: 0, select: false },
     firstName: { type: String },
     lastName: { type: String },
     bio: { type: String, default: '' },

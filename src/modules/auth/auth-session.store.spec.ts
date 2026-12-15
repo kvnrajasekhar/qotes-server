@@ -41,27 +41,19 @@ describeRedis('Redis-backed sessions and rate limits', () => {
     expect(await second.isAccessActive(userId, 'session-id', 'access')).toBe(true);
 
     const rotations = await Promise.all([
-      first.rotate(userId, 'session-id', 'presented-refresh', 'next-a', false),
-      second.rotate(userId, 'session-id', 'presented-refresh', 'next-b', false),
+      first.rotate(userId, 'session-id', 'presented-refresh', 'next-a'),
+      second.rotate(userId, 'session-id', 'presented-refresh', 'next-b'),
     ]);
     expect(rotations.filter(Boolean)).toHaveLength(1);
 
-    await second.end(userId, 'session-id', 'access', 0);
+    await second.end(userId, 'session-id');
     expect(await first.isAccessActive(userId, 'session-id', 'access')).toBe(false);
-    expect(await first.rotate(userId, 'session-id', rotations[0] ? 'next-a' : 'next-b', 'replay', false)).toBe(false);
+    expect(await first.rotate(userId, 'session-id', rotations[0] ? 'next-a' : 'next-b', 'replay')).toBe(false);
   });
 
-  it('allows only one legacy import and preserves logout against a stale MongoDB record', async () => {
-    const sessionId = tokenDigest('legacy-refresh');
-    const rotations = await Promise.all([
-      first.rotate(legacyUserId, sessionId, 'legacy-refresh', 'next-a', true),
-      second.rotate(legacyUserId, sessionId, 'legacy-refresh', 'next-b', true),
-    ]);
-    expect(rotations.filter(Boolean)).toHaveLength(1);
-    await first.end(legacyUserId, undefined, 'legacy-access', 60, sessionId);
+  it('rejects legacy access and cannot import an old MongoDB refresh record', async () => {
     expect(await second.isAccessActive(legacyUserId, undefined, 'legacy-access')).toBe(false);
-    expect(await second.isAccessActive(legacyUserId, sessionId, 'new-access')).toBe(false);
-    expect(await second.rotate(legacyUserId, sessionId, 'legacy-refresh', 'replay', true)).toBe(false);
+    expect(await first.rotate(legacyUserId, 'old-session', 'legacy-refresh', 'new-refresh')).toBe(false);
   });
 
   it('shares an expiring throttle counter across storage instances', async () => {

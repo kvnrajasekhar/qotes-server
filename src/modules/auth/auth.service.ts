@@ -7,7 +7,7 @@ import {
   ConflictException,
   InternalServerErrorException,
   HttpException,
-  Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -21,14 +21,14 @@ import type { Producer } from 'kafkajs';
 
 import { IUser } from '../../models/user.model';
 import { IToken } from '../../models/token.model';
-import { forgotPasswordLink } from '../../infrastructure/mailer/forgotPasswordMailer';
+import { enqueueNotificationJob } from '../../shared/queues/quoteNotifications.queue';
+import { passwordRecoveryOrigin } from '../../infrastructure/mailer/password-recovery';
 import { CloudinaryService } from '../../infrastructure/media/cloudinary.service';
 import { Inject } from '@nestjs/common';
-import { AuthSessionStore, REFRESH_TOKEN_TTL_SECONDS, tokenDigest } from './auth-session.store';
+import { AuthSessionStore, REFRESH_TOKEN_TTL_SECONDS } from './auth-session.store';
 
 @Injectable()
 export class AuthService {
-  private readonly logger = new Logger(AuthService.name);
   constructor(
     @InjectModel('User') private userModel: Model<IUser>,
     @InjectModel('Token') private tokenModel: Model<IToken>,
@@ -44,7 +44,7 @@ export class AuthService {
       .findOne({
         $or: [{ username: identifier }, { email: identifier }],
       })
-      .select('+password');
+      .select('+password +credentialVersion');
   }
 
   async login(identifier: string, password: string) {
@@ -56,8 +56,14 @@ export class AuthService {
 
     const userId = user._id.toString();
     const sessionId = randomUUID();
-    const accessToken = this.jwtService.sign({ userId, username: user.username, sid: sessionId });
-    const refreshToken = this.signRefreshToken(userId, sessionId);
+    const cv = user.credentialVersion ?? 0;
+    const accessToken = this.jwtService.sign({
+      userId,
+      username: user.username,
+      sid: sessionId,
+      cv,
+    });
+    const refreshToken = this.signRefreshToken(userId, sessionId, cv);
     await this.sessions.start(userId, sessionId, refreshToken);
     if (
       !(await this.userModel.exists({
@@ -66,12 +72,12 @@ export class AuthService {
         isBanned: { $ne: true },
       }))
     ) {
-      await this.sessions.end(userId, sessionId, accessToken, 0);
+      await this.sessions.end(userId, sessionId);
       return null;
     }
 
     try {
-      await this.kafkaProducer.send({
+      await this.kafkaProducer?.send({
         topic: 'auth-events',
         messages: [
           {
@@ -181,26 +187,16 @@ export class AuthService {
     return await resetToken.save();
   }
 
-  async logout(userId: string, accessToken: string, refreshToken?: string) {
-    // The HTTP guard has already verified the same bearer token.
-    const { sid, exp } = jwt.decode(accessToken) as JwtPayload;
-    const remainingSeconds = Math.max(0, (exp ?? 0) - Math.floor(Date.now() / 1000));
-    let legacySessionId: string | undefined;
-    if (!sid && refreshToken) {
-      try {
-        const claims = this.verifyRefreshToken(refreshToken);
-        if (typeof claims === 'object' && claims.userId === userId) {
-          legacySessionId = typeof claims.sid === 'string' ? claims.sid : tokenDigest(refreshToken);
-        }
-      } catch {
-        // An expired or malformed cookie does not prevent revoking the bearer token.
-      }
+  async logout(userId: string, accessToken: string, _refreshToken?: string) {
+    const claims = jwt.decode(accessToken);
+    if (!claims || typeof claims === 'string' || typeof claims.sid !== 'string' || !claims.sid) {
+      throw new UnauthorizedException('Invalid access token');
     }
-    await this.sessions.end(userId, sid, accessToken, sid ? 0 : remainingSeconds, legacySessionId);
+    await this.sessions.end(userId, claims.sid);
   }
 
   async findUserById(userId: string) {
-    return await this.userModel.findById(userId).select('+password');
+    return await this.userModel.findById(userId).select('+password +credentialVersion');
   }
 
   async refreshAccessToken(refreshToken: string) {
@@ -213,15 +209,18 @@ export class AuthService {
 
     const userId =
       typeof decoded === 'object' && decoded && 'userId' in decoded ? decoded.userId : undefined;
-    if (!userId || typeof userId !== 'string') {
+    if (typeof userId !== 'string' || !/^[a-f0-9]{24}$/i.test(userId)) {
       throw new UnauthorizedException('Invalid refresh token payload');
     }
 
-    const existingSessionId =
-      typeof decoded === 'object' && typeof decoded.sid === 'string' ? decoded.sid : undefined;
-    const legacy = !existingSessionId;
-    if (legacy && !(await this.tokenModel.exists({ userId, refreshToken }))) {
-      throw new UnauthorizedException('Invalid refresh token state');
+    if (
+      typeof decoded !== 'object' ||
+      typeof decoded.sid !== 'string' ||
+      !decoded.sid ||
+      !Number.isSafeInteger(decoded.cv) ||
+      decoded.cv < 0
+    ) {
+      throw new UnauthorizedException('Please log in again');
     }
 
     const user = await this.findUserById(userId);
@@ -233,28 +232,25 @@ export class AuthService {
       throw new UnauthorizedException('User account is suspended');
     }
 
-    const sessionId = existingSessionId ?? tokenDigest(refreshToken);
+    const cv = user.credentialVersion ?? 0;
+    if (decoded.cv !== cv) throw new UnauthorizedException('Refresh token has been revoked');
+    const sessionId = decoded.sid;
     const newAccessToken = this.jwtService.sign({
       userId,
       username: user.username,
       sid: sessionId,
+      cv,
     });
-    const newRefreshToken = this.signRefreshToken(userId, sessionId);
-    const rotated = await this.sessions.rotate(
-      userId,
-      sessionId,
-      refreshToken,
-      newRefreshToken,
-      legacy
-    );
+    const newRefreshToken = this.signRefreshToken(userId, sessionId, cv);
+    const rotated = await this.sessions.rotate(userId, sessionId, refreshToken, newRefreshToken);
     if (!rotated) throw new UnauthorizedException('Invalid refresh token state');
 
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };
   }
 
-  private signRefreshToken(userId: string, sessionId: string): string {
+  private signRefreshToken(userId: string, sessionId: string, cv: number): string {
     const refreshSecret = this.configService.get<string>('REFRESH_SECRET');
-    return jwt.sign({ userId, sid: sessionId, jti: randomUUID() }, refreshSecret, {
+    return jwt.sign({ userId, sid: sessionId, cv, jti: randomUUID() }, refreshSecret, {
       expiresIn: REFRESH_TOKEN_TTL_SECONDS,
     });
   }
@@ -266,32 +262,15 @@ export class AuthService {
   }
 
   async generateResetTokenAndSendEmail(email: string) {
-    const JWT_SECRET = this.configService.get('JWT_SECRET');
-    const defaultHost =
-      process.env.RENDER_EXTERNAL_URL ||
-      (process.env.RENDER_EXTERNAL_HOSTNAME
-        ? `https://${process.env.RENDER_EXTERNAL_HOSTNAME}`
-        : 'http://localhost:3030');
-    const LOCALHOST = this.configService.get('LOCALHOST') || defaultHost;
-    if (process.env.NODE_ENV === 'production' && new URL(LOCALHOST).protocol !== 'https:') {
-      throw new Error('LOCALHOST must be a public HTTPS password reset web origin in production');
+    passwordRecoveryOrigin(); // Validate the same hosting contract for every email.
+    try {
+      const job = await enqueueNotificationJob({ type: 'password-recovery', email });
+      if (!job) throw new Error('Recovery job was not persisted');
+    } catch {
+      throw new ServiceUnavailableException(
+        'Password recovery is temporarily unavailable. Please try again.'
+      );
     }
-    if (!JWT_SECRET) throw new Error('JWT_SECRET is required for password recovery');
-    // Respond independently of lookup/delivery latency; failures stay in server logs.
-    void this.userModel
-      .findOne({ email })
-      .select('+password')
-      .then(async user => {
-        if (!user) return;
-        const token = jwt.sign({ email: user.email, id: user._id }, JWT_SECRET + user.password, {
-          expiresIn: '15m',
-        });
-        const link = `${LOCALHOST}/forgotpassword/${user._id}/${token}`;
-        await forgotPasswordLink(user.email, link);
-      })
-      .catch(() => {
-        this.logger.error('Password recovery lookup or email delivery failed');
-      });
     return {
       success: true,
       message: 'If an account exists, a password reset link will be sent.',
@@ -308,7 +287,9 @@ export class AuthService {
       throw new BadRequestException("Passwords didn't match");
     }
 
-    const validUser = await this.userModel.findOne({ _id: userId }).select('+password');
+    const validUser = await this.userModel
+      .findOne({ _id: userId })
+      .select('+password +credentialVersion');
 
     if (!validUser) {
       throw new NotFoundException('Invalid reset link. User not found.');
@@ -329,14 +310,15 @@ export class AuthService {
       typeof payload !== 'object' ||
       payload === null ||
       !('id' in payload) ||
-      !('email' in payload)
+      !('email' in payload) ||
+      payload.id !== userId
     ) {
       throw new BadRequestException('Password reset token payload is invalid');
     }
 
     const user = await this.userModel.findOneAndUpdate(
       { _id: userId, email: payload.email, password: validUser.password },
-      { password: hashPassword },
+      { $set: { password: hashPassword }, $inc: { credentialVersion: 1 } },
       { new: true }
     );
 
@@ -344,7 +326,6 @@ export class AuthService {
       throw new NotFoundException('User not found during update');
     }
 
-    await this.sessions.endAll(userId);
     return { success: true, message: 'Password updated successfully' };
   }
 
@@ -354,7 +335,7 @@ export class AuthService {
     newPassword: string,
     confirmPassword: string
   ) {
-    const user = await this.userModel.findById(userId).select('+password');
+    const user = await this.userModel.findById(userId).select('+password +credentialVersion');
 
     if (!user) {
       throw new NotFoundException('User account not found.');
@@ -372,10 +353,9 @@ export class AuthService {
 
     const changed = await this.userModel.updateOne(
       { _id: userId, password: user.password },
-      { $set: { password: hashedNewPassword } }
+      { $set: { password: hashedNewPassword }, $inc: { credentialVersion: 1 } }
     );
     if (!changed.matchedCount) throw new ConflictException('Password changed. Please try again.');
-    await this.sessions.endAll(userId);
 
     return {
       success: true,

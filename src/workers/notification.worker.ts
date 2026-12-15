@@ -1,8 +1,10 @@
 import { connectToDatabase } from '../config/database';
 import dotenv from 'dotenv';
+import mongoose from 'mongoose';
 import { Worker } from 'bullmq';
 import { redis } from '../shared/utils/redis.utils';
 import logger from '../shared/utils/logger.util';
+import { sendPasswordRecovery } from '../infrastructure/mailer/password-recovery';
 import { sendEmail } from '../infrastructure/mailer/email.service';
 import User from '../models/user.model';
 import Quote from '../models/quote.model';
@@ -15,6 +17,7 @@ import {
 dotenv.config();
 
 const queueName = 'quote-notifications-queue';
+const workerRedis = redis.duplicate({ maxRetriesPerRequest: null });
 
 const worker = new Worker(
   queueName,
@@ -24,24 +27,15 @@ const worker = new Worker(
       queue: queueName,
       jobId: job.id,
       name: job.name,
-      data: job.data,
     });
 
-    const { type, recipientId, actorId, quoteId, email, link, subject, body, html, text } =
-      job.data;
+    const { type, recipientId, actorId, quoteId, email, subject, body, html, text } = job.data;
 
     switch (type) {
-      case 'password-reset-email': {
-        if (!email || !link) {
-          throw new Error('Missing email or reset link for password reset job');
-        }
-        return sendEmail({
-          to: email,
-          subject: subject || 'Reset your password',
-          html: body || `<p>Please reset your password <a href="${link}">here</a>.</p>`,
-          text: `Reset your password: ${link}`,
-        });
-      }
+      case 'password-reset-email':
+      case 'password-recovery':
+        await sendPasswordRecovery(email);
+        return { processed: true };
       case 'quote-like': {
         if (!recipientId || !actorId || !quoteId) {
           throw new Error('Missing required quote-like payload fields');
@@ -161,7 +155,7 @@ const worker = new Worker(
     }
   },
   {
-    connection: redis,
+    connection: workerRedis,
     concurrency: 5,
     lockDuration: 120000,
   }
@@ -171,7 +165,6 @@ worker.on('completed', (job: any) => {
   logger.info('Notification job completed', {
     queue: queueName,
     jobId: job.id,
-    returnValue: job.returnvalue,
   });
 });
 
@@ -179,8 +172,10 @@ worker.on('failed', (job: any, err: Error) => {
   logger.error('Notification job failed', {
     queue: queueName,
     jobId: job?.id,
-    failedReason: err?.message,
-    stack: err?.stack,
+    failedReason:
+      job?.data?.type === 'password-recovery' || job?.data?.type === 'password-reset-email'
+        ? 'Recovery delivery failed'
+        : err?.message,
   });
 });
 
@@ -194,3 +189,23 @@ worker.on('stalled', (job: any) => {
 worker.on('error', (error: Error) => {
   logger.error('Notification worker error', { queue: queueName, error });
 });
+
+let shuttingDown = false;
+const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  void (async () => {
+    try {
+      await worker.close();
+    } finally {
+      workerRedis.disconnect();
+      redis.disconnect();
+      await mongoose.disconnect();
+    }
+  })().catch(() => {
+    console.error('Notification worker shutdown failed');
+    process.exitCode = 1;
+  });
+};
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);

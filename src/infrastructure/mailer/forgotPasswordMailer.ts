@@ -64,14 +64,13 @@ export const forgotPasswordLink = async (userMail: string, link: string): Promis
     });
 
     if (!response.ok) {
-      const errorBody = await response.text();
-      throw new Error(`Brevo API error (${response.status}): ${errorBody}`);
+      throw new Error(`Password recovery delivery failed (${response.status})`);
     }
 
     const data = (await response.json()) as { messageId?: string };
     console.log('Forgot password email sent via Brevo:', data.messageId);
   } catch (err) {
-    console.error('Error in sending forgot password mail:', err);
+    console.error('Password recovery email delivery failed');
     throw err;
   }
 };

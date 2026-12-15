@@ -1,5 +1,6 @@
 /* global jest, describe, beforeEach, it, expect */
 /// <reference types="jest" />
+jest.mock('../../shared/queues/quoteNotifications.queue', () => ({ enqueueNotificationJob: jest.fn() }));
 
 import { BadRequestException, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { AuthController } from './auth.controller';

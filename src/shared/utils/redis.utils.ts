@@ -51,10 +51,6 @@ const redis = new Redis(formattedRedisUrl, {
   keepAlive: 30000,
   connectTimeout: 10000, // 10s connection timeout
   retryStrategy(times: number) {
-    if (times > 10) {
-      logger.error('Redis max retry attempts reached', { service: 'redis', attempts: times });
-      return null; // Stop infinite reconnect loops
-    }
     return Math.min(times * 100, 3000);
   },
 }) as RedisWithCustomCommands;

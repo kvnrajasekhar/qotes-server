@@ -43,19 +43,25 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   private async validateAccount(payload: jwt.JwtPayload, accessToken: string) {
-    const { userId, sid, exp } = payload;
+    const { userId, sid, exp, cv } = payload;
     if (
       typeof userId !== 'string' ||
       !/^[a-f0-9]{24}$/i.test(userId) ||
       typeof exp !== 'number' ||
-      (sid !== undefined && typeof sid !== 'string')
+      typeof sid !== 'string' ||
+      !sid ||
+      !Number.isSafeInteger(cv) ||
+      cv < 0
     ) {
       throw new UnauthorizedException('Invalid access token');
     }
     if (!(await this.sessions.isAccessActive(userId, sid, accessToken))) {
       throw new UnauthorizedException('Access token has been revoked');
     }
-    const user = await this.userModel.findById(userId).select('username email isBanned').lean();
+    const user = await this.userModel
+      .findById(userId)
+      .select('username email isBanned +credentialVersion')
+      .lean();
 
     if (!user) {
       throw new UnauthorizedException('User not found');
@@ -63,6 +69,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     if (user.isBanned) {
       throw new UnauthorizedException('User account is suspended');
+    }
+    if (cv !== (user.credentialVersion ?? 0)) {
+      throw new UnauthorizedException('Access token has been revoked');
     }
 
     return {
