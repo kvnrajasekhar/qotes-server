@@ -47,6 +47,13 @@ function setup() {
 }
 
 describe('quote profile counter', () => {
+  it('rejects an original with a parent before opening a transaction', async () => {
+    const { service, quotes } = setup();
+    await expect(service.createQuote({ text: 'A valid original quote', creator, parentQuoteId: id }))
+      .rejects.toThrow('Only echoes can have a parent quote');
+    expect(quotes.db.transaction).not.toHaveBeenCalled();
+  });
+
   it('increments the creator count in the transaction that inserts the quote', async () => {
     const { service, quotes, users, session } = setup();
     await service.createQuote({ text: 'A quote', creator });

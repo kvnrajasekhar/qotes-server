@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from './quote-visibility';
 import { hideDependentEchoes } from './echo-deletion.util';
 import { INotification } from '../../models/notification.model';
 import { writeActivity, publishActivity } from '../notifications/activity.util';
@@ -55,6 +56,9 @@ export class QuotesService {
     parentQuoteId?: string;
     isHiddenBySystem?: boolean;
   }) {
+    if (!isRequote && parentQuoteId != null) {
+      throw new BadRequestException('Only echoes can have a parent quote');
+    }
     screenQuoteText(text);
     let events: INotification[] = [];
     const savedQuote = await this.quoteModel.db.transaction(async session => {
@@ -75,7 +79,7 @@ export class QuotesService {
         const parentQuote = await this.quoteModel
           .findOne({
             _id: parentQuoteId,
-            isHiddenBySystem: { $ne: true },
+            ...VISIBLE_QUOTE,
             creator: { $nin: await this.safety.unavailableUserIds(creator, session) },
           })
           .session(session);
@@ -183,7 +187,7 @@ export class QuotesService {
     const quote = await this.quoteModel
       .findOne({
         _id: id,
-        isHiddenBySystem: { $ne: true },
+        ...VISIBLE_QUOTE,
         creator: { $nin: blocked },
       })
       .populate('creator', 'username firstName lastName avatarUrl')
@@ -196,7 +200,7 @@ export class QuotesService {
   async getAllQuotes(viewerId?: string, cursor?: string, limit = 20) {
     const page = buildQuoteCursorQuery(cursor);
     const blocked = await this.safety.unavailableUserIds(viewerId);
-    const visible = { isHiddenBySystem: { $ne: true }, creator: { $nin: blocked } };
+    const visible = { ...VISIBLE_QUOTE, creator: { $nin: blocked } };
     const [quotes, total] = await Promise.all([
       this.quoteModel
         .find({ ...visible, ...page })
@@ -349,7 +353,7 @@ export class QuotesService {
     cursor?: string | null;
     limit?: number;
   }) {
-    const query = { creator: userId, ...buildQuoteCursorQuery(cursor) };
+    const query = { ...VISIBLE_QUOTE, creator: userId, ...buildQuoteCursorQuery(cursor) };
 
     const [quotes, total] = await Promise.all([
       this.quoteModel
@@ -358,7 +362,7 @@ export class QuotesService {
         .limit(limit + 1)
         .populate('creator', 'username firstName lastName avatarUrl')
         .lean(),
-      this.quoteModel.countDocuments({ creator: userId }),
+      this.quoteModel.countDocuments({ creator: userId, ...VISIBLE_QUOTE }),
     ]);
 
     const { data, pagination } = processPaginatedResults(quotes, limit, ['createdAt', '_id']);

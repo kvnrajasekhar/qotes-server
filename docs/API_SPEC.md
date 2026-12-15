@@ -1303,7 +1303,7 @@ Blocking removes follows in both directions. Blocked users' quotes are
 excluded from signed-in feeds and bookmarks. Following, reacting, saving,
 and requoting across a block return `403`.
 
-### 7.7 Report a User or Quote
+### 7.7 Report a User, Quote or Comment
 
 `POST /safety/report` requires a Bearer JWT and returns `201` with
 `{ reportId, status: 'PENDING' }` in `data`.
@@ -1311,13 +1311,18 @@ and requoting across a block return `403`.
 ```typescript
 type ReportRequest =
   | { targetType: 'user'; targetId: string; reason: string; details?: string }
-  | { targetType: 'quote'; targetId: string; reason: string; details?: string };
+  | { targetType: 'quote'; targetId: string; reason: string; details?: string }
+  | { targetType: 'comment'; targetId: string; reason: string; details?: string };
 ```
 
 `targetId` is a MongoDB ObjectId string. `reason` accepts up to 500
 characters and `details` accepts up to 2,000. Existing clients can send
 `{ username, reason? }` to report a user. Invalid input returns `400`,
 an unknown target returns `404`, and a duplicate report returns `409`.
+Reports remain pending for owner review regardless of their count; ten reports
+no longer automatically hide a quote. A new report reopens a resolved case.
+Deleted comments cannot be reported. Reporters cannot access other reports or
+moderation history through this endpoint.
 
 ---
 
@@ -1960,13 +1965,14 @@ REST after external moderation/block/content changes. Cross-process realtime fan
 still requires a Socket.IO adapter; the persisted REST inbox remains authoritative.
 
 POST /auth/forgot-password returns HTTP 200 with the same generic message and empty
-data for registered and unregistered valid emails. Lookup and delivery run after
-acknowledgment so their latency and failure do not expose account existence. The
-existing 3/minute throttle remains. Lookup/provider failures are logged privately.
-Delivery is best effort in the API process, not a durable queue: a process restart
-can interrupt it, and a user can request another link. Reset tokens remain valid
-for 15 minutes and remain bound to the current password. Invalid service configuration
-fails equally for every email before lookup; invalid email syntax still returns 400.
+data for registered and unregistered valid emails, after persisting a recovery job.
+Lookup and provider delivery run in the notification worker, independently of the
+NOTIFICATIONS_ENABLED Activity flag. The existing 3/minute throttle remains.
+Queue failure or a five-second enqueue timeout returns the same 503 for every
+valid email; a timed-out enqueue may still persist later, so retries can result
+in duplicate email. Invalid email syntax still returns 400. Tokens are generated
+at delivery, last 15 minutes and remain bound to the current password. See the
+Phase 2 hosting and durability requirements below.
 
 Production web-cookie modes require explicit HTTPS CORS_ORIGINS, with no wildcard
 or Render-host fallback. WEB_AUTH_COOKIE_MODE=native-only allows startup without a
@@ -1980,3 +1986,163 @@ The same cookie options apply to web login/refresh and cookie clearing on logout
 password updates and account deletion. cross-site mode requires an
 allowlisted Origin on cookie-bearing writes; originless native token-body requests
 remain supported. Browser privacy settings may still block third-party cookies.
+
+## Phase 1 request safety (2026-12-15)
+
+`POST /quote` accepts a non-null `parentQuoteId` only when `isRequote` is `true`.
+Originals may omit the parent or send `null`. Echoes require a valid parent ID.
+Invalid combinations return 400 before creation; the service also enforces the rule.
+Historical malformed records are not automatically changed.
+
+Socket.IO retains `register:user`, `notification:read`, existing notification events,
+and the authenticated user room. Registration requires the caller's own account ID;
+read requests require a valid notification ID, with ownership checked by the service.
+Null, malformed, foreign-registration and unknown events are rejected safely.
+
+Socket messages are limited to 4 KiB. Redis-backed limits allow 10 authenticated
+connection attempts per account per minute and 30 application events per account
+per minute, shared across that account's sockets. Invalid application events count
+toward the limit. Exceeding the event limit rejects the event and disconnects the
+socket. At most five active sockets per account are allowed in the current single
+API process. Rejected events emit the existing `error` event with a safe message;
+event throttling includes `retryAfter` in seconds when delivered before disconnect.
+Redis failure rejects events without performing the requested operation. Tokens
+are rechecked on accepted events and every 15 seconds while idle.
+
+Run `npm test` (or `npm run test:unit`) for the full suite, including local HTTP and
+WebSocket tests. Run `npm run typecheck` separately for source and test type checks.
+Tests transpile individual TypeScript modules through ts-jest; this does not replace
+type checking. Redis integration tests require an isolated `TEST_REDIS_URL` and are
+skipped when it is unset.
+
+For a read-only historical ancestry audit, explicitly set `MONGO_URI` to the intended
+database (prefer a read-only database account), then run:
+
+```sh
+node scripts/audit-quote-ancestry.cjs
+```
+
+The command does not load `.env`, create indexes, or repair records. It streams
+originals with parent pointers, reports a count and at most 20 ID-only samples,
+and counts echoes with missing/null parents. It is not a full ancestry-chain audit.
+Review any findings and related counters before a separate repair or restoration.
+
+## Phase 2 account reliability (2026-12-15)
+
+Access and refresh tokens now require a nonnegative integer credential version
+(`cv`) and a session ID. Existing tokens without these claims are rejected:
+all users must log in once after deployment. Existing users without a stored
+credentialVersion are treated as version zero; no bulk user migration is needed.
+The field is excluded from ordinary user reads. Password changes and resets
+increment it atomically with the password using the existing compare-and-set
+condition. Old tokens fail HTTP/socket authentication and refresh even if Redis
+contains stale session state or the API restarts. Idle sockets recheck within
+15 seconds. Previously authorized in-flight requests may finish.
+
+Redis sessions still allow one active login per account. Legacy refresh imports
+and legacy access-token fallback are removed. Logout removes only its matching
+session, preserving a newer login. Credential versions make password revocation
+independent of a second Redis write. Redis reconnects indefinitely with a delay
+capped at three seconds; API commands retain three retries per request.
+
+Recovery jobs store the submitted email, never a precomputed reset token. The
+worker looks up the account and uses the existing Brevo delivery helper to mint
+and send the link near delivery. Missing/banned accounts are skipped. Provider
+failures propagate for up to three attempts with exponential backoff. Job payloads,
+reset links and provider response bodies are excluded from worker/application
+logs. Completed jobs are retained for an hour and failed jobs for a day.
+Retries provide at-least-once processing; exactly-once email is not promised.
+
+### Required worker hosting
+
+Deploy the API and a separate notification worker from the same revision. Build
+with `npm run build`; start the worker with `npm run start:notification-worker`
+(`node dist/workers/notification.worker.js`). The API and worker must share
+`MONGO_URI`, `REDIS_URL`, `JWT_SECRET`, the HTTPS reset-page `LOCALHOST`
+(the API can use its Render URL fallback), `BREVO_API_KEY` and sender `EMAIL`.
+Set LOCALHOST explicitly on a background worker to the same working HTTPS reset
+page host; a worker's own Render hostname is not the reset page. Keep the worker's
+JWT_SECRET identical to the API or reset links will not validate. Notification
+Activity may remain disabled; recovery still runs. Start and monitor the worker
+before directing recovery traffic to the updated API.
+Retire the old API revision during the credential-version cutover; avoid serving
+old and new authentication code together or rolling back to code that ignores cv.
+
+Use persistent Redis with a no-eviction policy. The queue survives API/worker
+restarts only while Redis retains its data; it does not replace Redis backups.
+The worker uses a separate Redis connection with unlimited command retries and
+waits for active jobs during SIGTERM/SIGINT shutdown. Abrupt termination can
+cause a stalled job to be retried by the next worker. Monitor worker availability,
+failed jobs and queue age, since API readiness does not prove a consumer is running.
+Never inspect or publish recovery job payloads as part of public diagnostics.
+
+`npm test` includes isolated recovery/auth/provider tests. Set an isolated
+`TEST_REDIS_URL` to exercise cross-client rotation and persisted-job restart
+checks. Live email delivery, Redis outage recovery, abrupt worker termination
+and Render configuration need staging verification before claiming production
+recovery readiness. Reconciliation and multi-instance work remain in
+later phases.
+
+## Owner moderation (Phase 3)
+
+Set `MODERATION_OWNER_ID` on the API to your account's stable 24-character MongoDB
+user ID. All `/admin` routes require a valid, active Bearer session belonging to
+that exact ID. Missing or invalid configuration denies access. Username, email,
+client-supplied roles and request bodies cannot grant moderation privileges.
+No owner account or deployment setting is automatically changed by this update.
+
+These backend endpoints use the standard response envelope with results in `data`:
+
+| Method and path                        | Result                                                                     |
+| -------------------------------------- | -------------------------------------------------------------------------- |
+| `GET /admin/reports`                   | `{ cases, pagination }`, default `status=PENDING`; also accepts `RESOLVED` |
+| `GET /admin/reports/:caseId`           | `{ case, target, reports, pagination }`; target may be null after deletion |
+| `GET /admin/reports/:caseId/history`   | `{ actions, pagination }` for that case                                    |
+| `GET /admin/history`                   | `{ actions, pagination }` across all cases, including deleted cases        |
+| `POST /admin/reports/:caseId/decision` | HTTP 200, `{ status: 'RESOLVED', action }` audit record                    |
+
+`caseId` is the `ReportStats._id` returned by the owner queue, **not** the
+`reportId` returned to the reporter. Queue, report detail and history support
+`cursor` and `limit` (default 20, range 1–50), ordered by descending `_id`.
+Reads permit 30 requests/minute per route/IP; decisions permit 10/minute.
+Invalid IDs/input return `400`, missing cases/targets `404`, unauthorized sessions
+`401`, other accounts or unavailable owner configuration `403`, and excess requests `429`.
+
+Decision body: `{ "action": "HIDE_QUOTE", "reason": "Reviewed harassment" }`.
+The trimmed reason is required, 1–2,000 characters. Unknown fields (including
+`actor`) are rejected. Actor identity always comes from the verified session.
+
+| Action           | Required case type | Effect                                                             |
+| ---------------- | ------------------ | ------------------------------------------------------------------ |
+| `DISMISS`        | Any                | Resolve without changing content/account state                     |
+| `HIDE_QUOTE`     | `QUOTE`            | Set the independent moderator-hidden flag                          |
+| `RESTORE_QUOTE`  | `QUOTE`            | Clear moderator/legacy system hiding after ancestry validation     |
+| `REMOVE_COMMENT` | `COMMENT`          | Blank and tombstone the comment; retain replies                    |
+| `SUSPEND_USER`   | `USER`             | Ban the account, revoke old credentials and disconnect its sockets |
+| `RESTORE_USER`   | `USER`             | Unban the account; previously revoked sessions remain invalid      |
+
+Each decision, case resolution and audit insertion share one MongoDB transaction.
+The audit stores actor, case, target/type, action, reason and timestamp; there are
+no audit edit/delete endpoints. Audit records survive target/account/case deletion.
+The owner cannot suspend or restore their own account. Repeat state changes do
+not repeatedly decrement counters or revoke credentials; each accepted review
+still creates an audit entry. A later report can reopen a resolved case.
+
+Moderator hiding is separate from deletion/legacy system hiding. Feeds, search,
+profiles, bookmarks, quote detail, new echoes/interactions, Activity and unread
+counts respect it. Authors can still edit or delete their own hidden quotes;
+editing does not clear either hiding flag. Echo commentary can remain visible with `parentUnavailable: true`
+and no original text when its source is hidden. Restoration never recreates
+deleted content: missing/banned creators, missing/hidden ancestors, cycles,
+malformed original parent links or unsupported ancestry return `409`.
+Comment removal reuses author deletion's counter and Activity cleanup, including
+reply counts, and rejects idempotency replay of the removed comment text.
+There is no comment restoration endpoint.
+
+Existing system-hidden quotes are preserved until explicit owner review. Use the
+pending/resolved report queues to review legacy cases; report an existing target
+to create a case if necessary. No bulk visibility repair runs automatically.
+Deploy the new report queue index `{ status: 1, _id: -1 }` and audit index
+`{ caseId: 1, _id: -1 }` through the usual MongoDB index procedure if automatic
+index creation is disabled. This phase supplies the REST contract; an owner UI,
+live database transaction verification and production rollout are separate work.

@@ -15,6 +15,7 @@ import { corsOrigins, transportSecurity } from './config/launch';
 import { mountLaunchPages } from './modules/system/launch-pages';
 import { createApiValidationPipe } from './shared/validation/api-validation.pipe';
 import { JwtStrategy } from './modules/auth/strategies/jwt.strategy';
+import { RedisThrottlerStorage } from './shared/guards/redis-throttler.storage';
 
 async function bootstrap() {
   logger.info('Starting application bootstrap', {
@@ -78,7 +79,11 @@ async function bootstrap() {
   });
 
   // Initialize Socket.IO
-  initializeSocket(server, app.get(JwtStrategy));
+  initializeSocket(
+    server,
+    app.get(JwtStrategy),
+    new RedisThrottlerStorage(app.get('REDIS_CLIENT'))
+  );
 
   // Start optional Kafka messaging
   if (process.env.ENABLE_KAFKA === 'true') {

@@ -10,6 +10,7 @@ import User from './models/user.model';
 import { JwtStrategy } from './modules/auth/strategies/jwt.strategy';
 import { AuthSessionStore } from './modules/auth/auth-session.store';
 import { redis } from './shared/utils/redis.utils';
+import { RedisThrottlerStorage } from './shared/guards/redis-throttler.storage';
 
 dotenv.config();
 
@@ -72,7 +73,11 @@ const startServer = async (): Promise<void> => {
   });
 
   // Initialize Socket.IO
-  initializeSocket(server, new JwtStrategy(new ConfigService(), User, new AuthSessionStore(redis)));
+  initializeSocket(
+    server,
+    new JwtStrategy(new ConfigService(), User, new AuthSessionStore(redis)),
+    new RedisThrottlerStorage(redis)
+  );
 
   await startOptionalMessaging();
 };

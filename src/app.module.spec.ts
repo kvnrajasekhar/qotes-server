@@ -1,4 +1,5 @@
 import Block from './models/block.model';
+import { AdminService } from './modules/admin/admin.service';
 import cookieParser from 'cookie-parser';
 import { readdir } from 'fs/promises';
 import { SafetyService } from './modules/safety/safety.service';
@@ -270,6 +271,11 @@ describe('AppModule route wiring', () => {
       expect(quotes).toHaveBeenCalledWith(userId, 'next', 100);
       expect((await write('/quote', { text: 'too short' })).status).toBe(400);
       expect((await write('/quote', { text: 'a'.repeat(501) })).status).toBe(400);
+      for (const isRequote of [false, undefined]) {
+        expect((await write('/quote', { text: 'Original quote text', isRequote, parentQuoteId: userId })).status).toBe(400);
+      }
+      expect((await write('/quote', { isRequote: true, text: 'Yes' })).status).toBe(400);
+      expect((await write('/quote', { text: 'Original quote text', parentQuoteId: null })).status).toBe(201);
       expect((await write('/quote', { text: 'Original quote text', hashtags: ['a', 'b', 'c', 'd', 'e', 'f'] })).status).toBe(400);
       expect((await write('/quote', { isRequote: true, parentQuoteId: userId, text: 'Yes' })).status).toBe(201);
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ text: 'Yes', isRequote: true }));
@@ -332,10 +338,10 @@ describe('AppModule route wiring', () => {
   it('shares ban and revocation checks between both HTTP guard entry points and Socket.IO', async () => {
     const userId = '507f1f77bcf86cd799439011';
     const jwtService = app.get(JwtService);
-    const token = jwtService.sign({ userId, sid: 'session', username: 'alice' });
+    const token = jwtService.sign({ userId, sid: 'session', username: 'alice', cv: 0 });
     const { iat, exp } = jwtService.decode<{ iat: number; exp: number }>(token);
     expect(exp - iat).toBe(900);
-    const user = { _id: userId, username: 'alice', isBanned: true };
+    const user = { _id: userId, username: 'alice', isBanned: true, credentialVersion: 0 };
     const userLookup = jest.spyOn(connection.model('User'), 'findById').mockReturnValue({
       select: () => ({ lean: async () => user }),
     } as never);
@@ -355,6 +361,10 @@ describe('AppModule route wiring', () => {
       await expect(socket.authenticateSocket(token)).rejects.toThrow('User account is suspended');
       user.isBanned = false;
       await expect(socket.authenticateSocket(token)).resolves.toMatchObject({ userId });
+      user.credentialVersion = 1;
+      await checkHttp();
+      await expect(socket.authenticateSocket(token)).rejects.toThrow('Access token has been revoked');
+      user.credentialVersion = 0;
       accessActive.mockResolvedValue(false);
       await checkHttp();
       await expect(socket.authenticateSocket(token)).rejects.toThrow('Access token has been revoked');
@@ -544,6 +554,46 @@ describe('AppModule route wiring', () => {
       expect(connection.model(Block.modelName).collection.name).toBe('blocks');
       expect(Block.collection.name).toBe('blocks');
     } finally { spies.forEach(spy => spy.mockRestore()); }
+  });
+
+  it('protects owner moderation routes and validates decisions and comment reports', async () => {
+    const owner = '507f1f77bcf86cd799439011', peer = '507f1f77bcf86cd799439012';
+    const oldOwner = process.env.MODERATION_OWNER_ID;
+    const active = jest.spyOn(app.get(AuthSessionStore), 'isAccessActive').mockResolvedValue(true);
+    const lookup = jest.spyOn(connection.model('User'), 'findById').mockImplementation((id: unknown) => ({
+      select: () => ({ lean: async () => ({ _id: String(id), username: 'fixture', credentialVersion: 0, isBanned: false }) }),
+    }) as never);
+    const queue = jest.spyOn(app.get(AdminService), 'reportQueue').mockResolvedValue({ cases: [], pagination: { cursor: null, hasMore: false } } as never);
+    const decide = jest.spyOn(app.get(AdminService), 'decide').mockResolvedValue({ status: 'RESOLVED', action: {} } as never);
+    const report = jest.spyOn(app.get(SafetyService), 'report').mockResolvedValue({ reportId: owner, status: 'PENDING' } as never);
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    const base = await app.getUrl();
+    const headers = (id: string) => ({ 'Content-Type': 'application/json', Authorization: 'Bearer ' + app.get(JwtService).sign({ userId: id, sid: 'session', cv: 0 }) });
+    try {
+      process.env.MODERATION_OWNER_ID = owner;
+      expect((await fetch(base + '/admin/reports')).status).toBe(401);
+      expect((await fetch(base + '/admin/reports', { headers: headers(peer) })).status).toBe(403);
+      delete process.env.MODERATION_OWNER_ID;
+      expect((await fetch(base + '/admin/reports', { headers: headers(owner) })).status).toBe(403);
+      process.env.MODERATION_OWNER_ID = owner;
+      expect((await fetch(base + '/admin/reports?limit=1&status=RESOLVED', { headers: headers(owner) })).status).toBe(200);
+      expect(queue).toHaveBeenCalledWith(expect.objectContaining({ limit: 1, status: 'RESOLVED' }));
+      jest.mocked(redis.eval).mockResolvedValueOnce([31, 60000]);
+      expect((await fetch(base + '/admin/reports', { headers: headers(owner) })).status).toBe(429);
+      expect((await fetch(base + '/admin/reports?limit=51', { headers: headers(owner) })).status).toBe(400);
+      for (const body of [{ action: 'HIDE_QUOTE', reason: ' ' }, { action: 'UNKNOWN', reason: 'Review' }, { action: 'DISMISS', reason: 'Review', actor: peer }]) {
+        expect((await fetch(base + '/admin/reports/' + owner + '/decision', { method: 'POST', headers: headers(owner), body: JSON.stringify(body) })).status).toBe(400);
+      }
+      expect(decide).not.toHaveBeenCalled();
+      expect((await fetch(base + '/admin/reports/' + owner + '/decision', { method: 'POST', headers: headers(owner), body: JSON.stringify({ action: 'DISMISS', reason: 'Reviewed' }) })).status).toBe(200);
+      expect(decide).toHaveBeenCalledWith(owner, owner, expect.objectContaining({ action: 'DISMISS', reason: 'Reviewed' }));
+      expect((await fetch(base + '/safety/report', { method: 'POST', headers: headers(peer), body: JSON.stringify({ targetType: 'comment', targetId: owner, reason: 'Abuse' }) })).status).toBe(201);
+      expect(report).toHaveBeenCalledWith(peer, expect.objectContaining({ targetType: 'comment' }));
+      expect(connection.model('ModerationAction').schema.path('reason')).toBeDefined();
+    } finally {
+      [active, lookup, queue, decide, report].forEach(spy => spy.mockRestore());
+      if (oldOwner === undefined) delete process.env.MODERATION_OWNER_ID; else process.env.MODERATION_OWNER_ID = oldOwner;
+    }
   });
 
 });
