@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import {
   BadRequestException,
   ConflictException,
@@ -109,7 +110,13 @@ export class CollectionsService {
         },
       },
       { $unwind: '$quote' },
-      { $match: { 'quote.isHiddenBySystem': { $ne: true }, 'quote.creator': { $nin: blocked } } },
+      {
+        $match: {
+          'quote.isHiddenBySystem': { $ne: true },
+          'quote.isHiddenByModerator': { $ne: true },
+          'quote.creator': { $nin: blocked },
+        },
+      },
       { $limit: limit + 1 },
     ]);
     const { data, pagination } = processPaginatedResults(rows, limit, ['addedAt', '_id']);
@@ -135,7 +142,7 @@ export class CollectionsService {
         const quote = await this.quotes
           .findOne({
             _id: quoteId,
-            isHiddenBySystem: { $ne: true },
+            ...VISIBLE_QUOTE,
             creator: { $nin: await this.safety.unavailableUserIds(owner, session) },
           })
           .select('creator')

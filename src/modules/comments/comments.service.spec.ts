@@ -127,6 +127,22 @@ describe('comment writes', () => {
     expect(quotes.updateOne).toHaveBeenCalledTimes(1);
   });
 
+  it('moderator removal uses the same counters and hides Activity without requiring the comment author', async () => {
+    const s = setup(); s.row.author = new Types.ObjectId();
+    await s.service.removeForModeration(String(id), s.session as never);
+    expect(s.comments.updateOne).toHaveBeenCalledWith({ _id: String(id), isDeleted: { $ne: true } }, expect.objectContaining({ $set: expect.objectContaining({ text: '', isDeleted: true }) }), { session: s.session });
+    expect(s.quotes.updateOne).toHaveBeenCalledWith({ _id: s.row.quote, commentsCount: { $gt: 0 } }, { $inc: { commentsCount: -1 } }, { session: s.session });
+    expect(s.notifications.updateMany).toHaveBeenCalledWith({ referenceId: id, referenceType: 'Comment' }, { $set: { isDeleted: true } }, { session: s.session });
+    expect(s.safety.lockActiveUser).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a removed comment creation response', async () => {
+    const s = setup();
+    s.comments.findOne.mockReturnValueOnce(query({ isDeleted: true, requestResponse: { text: 'removed text' } }));
+    await expect(s.service.create(quoteId, actor, { text: 'Hello' }, 'intent')).rejects.toThrow('Comment was removed');
+    expect(s.comments.create).not.toHaveBeenCalled();
+  });
+
   it('records notifications inside the transaction and delivers only after commit', async () => {
     const previous = process.env.NOTIFICATIONS_ENABLED;
     process.env.NOTIFICATIONS_ENABLED = 'true';

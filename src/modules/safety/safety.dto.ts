@@ -2,8 +2,8 @@ import { IsIn, IsMongoId, IsNotEmpty, IsString, MaxLength, ValidateIf } from 'cl
 
 export class ReportDto {
   @ValidateIf((body, value) => body.username === undefined || value !== undefined)
-  @IsIn(['user', 'quote'])
-  targetType?: 'user' | 'quote';
+  @IsIn(['user', 'quote', 'comment'])
+  targetType?: 'user' | 'quote' | 'comment';
 
   @ValidateIf((body, value) => body.username === undefined || value !== undefined)
   @IsMongoId()

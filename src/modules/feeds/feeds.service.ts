@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, isObjectIdOrHexString, Model, Types } from 'mongoose';
@@ -52,7 +53,7 @@ export class FeedsService {
     const filters = userId
       ? await this.personalFilters(userId)
       : { creator: { $nin: await this.safety.unavailableUserIds() } };
-    const query = { isHiddenBySystem: { $ne: true }, ...filters, ...page };
+    const query = { ...VISIBLE_QUOTE, ...filters, ...page };
     applyCategory(query, category);
 
     const quotes = await this.quoteModel
@@ -97,7 +98,7 @@ export class FeedsService {
       ...filters,
       ...page,
       creator: { ...filters.creator, $in: followedUserIds },
-      isHiddenBySystem: { $ne: true },
+      ...VISIBLE_QUOTE,
     };
     applyCategory(query, category);
 
@@ -138,7 +139,7 @@ export class FeedsService {
 
     const query: FilterQuery<IQuote> = {
       creator: new Types.ObjectId(targetUserId),
-      isHiddenBySystem: { $ne: true },
+      ...VISIBLE_QUOTE,
     };
 
     Object.assign(query, buildQuoteCursorQuery(cursor));
@@ -171,7 +172,7 @@ export class FeedsService {
     category?: string;
   }) {
     const query: FilterQuery<IQuote> = {
-      isHiddenBySystem: { $ne: true },
+      ...VISIBLE_QUOTE,
       ...buildQuoteCursorQuery(cursor),
       ...(!userId && { creator: { $nin: await this.safety.unavailableUserIds() } }),
     };

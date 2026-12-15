@@ -53,8 +53,8 @@ describe('shared banned-account visibility', () => {
     const quotes = { find: jest.fn((..._args: unknown[]) => query([])), findOne: jest.fn((..._args: unknown[]) => ({ populate: () => ({ lean: async () => null }) })), countDocuments: jest.fn(async (..._args: unknown[]) => 0) };
     const service = new QuotesService(quotes as never, {} as never, {} as never, {} as never, {} as never, safety as never, viewer as never);
     await service.getAllQuotes();
-    expect(quotes.find).toHaveBeenCalledWith({ creator: { $nin: [banned, blocked] }, isHiddenBySystem: { $ne: true } });
-    expect(quotes.countDocuments).toHaveBeenCalledWith({ creator: { $nin: [banned, blocked] }, isHiddenBySystem: { $ne: true } });
+    expect(quotes.find).toHaveBeenCalledWith({ creator: { $nin: [banned, blocked] }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true } });
+    expect(quotes.countDocuments).toHaveBeenCalledWith({ creator: { $nin: [banned, blocked] }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true } });
     await expect(service.getQuoteById(String(new Types.ObjectId()))).rejects.toMatchObject({ status: 404 });
     expect(quotes.findOne).toHaveBeenCalledWith(expect.objectContaining({ creator: { $nin: [banned, blocked] } }));
   });
@@ -79,7 +79,7 @@ describe('shared banned-account visibility', () => {
     const pipeline = items.aggregate.mock.calls[0][0] as Record<string, unknown>[];
     const match = pipeline.findIndex(stage => JSON.stringify(stage).includes('quote.creator'));
     const limit = pipeline.findIndex(stage => '$limit' in stage);
-    expect(pipeline[match]).toEqual({ $match: { 'quote.isHiddenBySystem': { $ne: true }, 'quote.creator': { $nin: [banned, blocked] } } });
+    expect(pipeline[match]).toEqual({ $match: { 'quote.isHiddenBySystem': { $ne: true }, 'quote.isHiddenByModerator': { $ne: true }, 'quote.creator': { $nin: [banned, blocked] } } });
     expect(match).toBeLessThan(limit);
   });
   it('filters banned reaction participants and banned quote creators for guests', async () => {

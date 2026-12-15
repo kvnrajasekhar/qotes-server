@@ -53,6 +53,7 @@ describe('search contract', () => {
   it('filters hidden quotes, joins author visibility, and serializes viewer state', async () => {
     const { service, aggregate, viewer } = setup([{ _id: new Types.ObjectId(), score: 0, text: 'Words' }]);
     const page = await service.search({ q: 'Words', type: 'quotes' }, 'viewer');
+    expect(aggregate.mock.calls[0][0][0]).toMatchObject({ $match: { isHiddenByModerator: { $ne: true } } });
     expect((aggregate.mock.calls[0][0] as object[])[0]).toMatchObject({ $match: { isHiddenBySystem: { $ne: true } } });
     expect(JSON.stringify(aggregate.mock.calls[0][0])).toContain('account.isBanned');
     expect(viewer.serialize).toHaveBeenCalledWith(expect.any(Array), 'viewer');

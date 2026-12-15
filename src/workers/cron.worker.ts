@@ -1,4 +1,5 @@
 import { connectToDatabase } from '../config/database';
+import { VISIBLE_QUOTE } from '../modules/quotes/quote-visibility';
 import dotenv from 'dotenv';
 import { Job, Worker } from 'bullmq';
 import { redis } from '../shared/utils/redis.utils';
@@ -25,9 +26,7 @@ const worker = new Worker(
     });
 
     if (job.name === 'daily-quote-of-day') {
-      const latestQuote = await Quote.findOne({ isHiddenBySystem: false })
-        .sort({ createdAt: -1 })
-        .lean();
+      const latestQuote = await Quote.findOne(VISIBLE_QUOTE).sort({ createdAt: -1 }).lean();
       if (!latestQuote) {
         logger.warn('No quote available for daily quote job');
         return { skipped: true };

@@ -12,6 +12,7 @@ import { UserSchema } from '../../models/user.model';
 import { QuoteSchema } from '../../models/quote.model';
 import { FollowSchema } from '../../models/follow.model';
 import { reportStatsSchema } from '../../models/reportStats.model';
+import { CommentSchema } from '../../models/comment.model';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { reportStatsSchema } from '../../models/reportStats.model';
       { name: 'Quote', schema: QuoteSchema },
       { name: 'Follow', schema: FollowSchema },
       { name: 'ReportStats', schema: reportStatsSchema },
+      { name: 'Comment', schema: CommentSchema },
     ]),
   ],
   controllers: [SafetyController],

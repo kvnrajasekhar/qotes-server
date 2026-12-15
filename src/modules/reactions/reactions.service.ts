@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import { CacheInvalidationService } from '../../infrastructure/cache/cache-invalidation.service';
 import { INotification } from '../../models/notification.model';
 import { writeActivity, publishActivity } from '../notifications/activity.util';
@@ -82,7 +83,7 @@ export class ReactionsService {
         const quote = await this.quoteModel
           .findOne({
             _id: quoteObjectId,
-            isHiddenBySystem: { $ne: true },
+            ...VISIBLE_QUOTE,
             creator: { $nin: await this.safety.unavailableUserIds(userId, session) },
           })
           .select('creator')
@@ -376,7 +377,7 @@ export class ReactionsService {
     const blocked = await this.safety.unavailableUserIds(viewerId);
     const quote = await this.quoteModel.exists({
       _id: quoteId,
-      isHiddenBySystem: { $ne: true },
+      ...VISIBLE_QUOTE,
       creator: { $nin: blocked },
     });
     if (!quote) throw new NotFoundException('Quote not found');

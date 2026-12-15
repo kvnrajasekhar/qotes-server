@@ -124,7 +124,11 @@ export class NotificationsService {
     const blocked = await unavailableUserIds(this.notificationModel.db, userId);
     // shortcut: visibility ID sets suit current volume; use indexed joins if these sets approach BSON limits.
     const hiddenQuotes = await this.notificationModel.db.model(Quote.modelName).distinct('_id', {
-      $or: [{ isHiddenBySystem: true }, { creator: { $in: blocked } }],
+      $or: [
+        { isHiddenBySystem: true },
+        { isHiddenByModerator: true },
+        { creator: { $in: blocked } },
+      ],
     });
     const hiddenComments = hiddenQuotes.length
       ? await this.notificationModel.db

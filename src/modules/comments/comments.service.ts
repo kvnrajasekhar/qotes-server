@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import {
   BadRequestException,
   ConflictException,
@@ -46,7 +47,7 @@ export class CommentsService {
   private async visibleQuote(id: string, viewerId?: string, session?: ClientSession) {
     commentId(id);
     const quote = await this.quotes
-      .findOne({ _id: id, isHiddenBySystem: { $ne: true } })
+      .findOne({ _id: id, ...VISIBLE_QUOTE })
       .session(session ?? null)
       .lean();
     if (!quote) throw new NotFoundException('Quote not found');
@@ -172,6 +173,7 @@ export class CommentsService {
         .session(session ?? null)
         .lean();
       if (!existing) return null;
+      if (existing.isDeleted) throw new ConflictException('Comment was removed');
       if (existing.requestHash !== hash)
         throw new ConflictException('Idempotency-Key was reused with a different comment');
       return existing.requestResponse;
@@ -212,7 +214,7 @@ export class CommentsService {
           { session }
         );
         const count = await this.quotes.updateOne(
-          { _id: quoteId, isHiddenBySystem: { $ne: true } },
+          { _id: quoteId, ...VISIBLE_QUOTE },
           { $inc: { commentsCount: 1 } },
           { session }
         );
@@ -289,30 +291,44 @@ export class CommentsService {
       const comment = await this.visibleComment(id, userId, session);
       if (String(comment.author) !== userId)
         throw new ForbiddenException('Cannot delete another user’s comment');
-      const removed = await this.comments.updateOne(
-        { _id: id, isDeleted: { $ne: true } },
-        { $set: { text: '', isDeleted: true, deletedAt: new Date() } },
-        { session }
-      );
-      if (!removed.modifiedCount) return String(comment.quote);
-      await this.quotes.updateOne(
-        { _id: comment.quote, commentsCount: { $gt: 0 } },
-        { $inc: { commentsCount: -1 } },
-        { session }
-      );
-      if (comment.parentComment)
-        await this.comments.updateOne(
-          { _id: comment.parentComment, repliesCount: { $gt: 0 } },
-          { $inc: { repliesCount: -1 } },
-          { session }
-        );
-      await this.notifications.updateMany(
-        { referenceId: comment._id, referenceType: REFERENCE_TYPES.COMMENT },
-        { $set: { isDeleted: true } },
-        { session }
-      );
-      return String(comment.quote);
+      return this.removeStoredComment(comment, session);
     });
     this.cache.emitQuoteUpdated(quoteId);
+  }
+  async removeForModeration(id: string, session: ClientSession) {
+    commentId(id);
+    const comment = await this.comments.findById(id).session(session).lean();
+    if (!comment) throw new NotFoundException('Comment not found');
+    return this.removeStoredComment(comment, session);
+  }
+
+  private async removeStoredComment(
+    comment: Pick<IComment, '_id' | 'quote' | 'parentComment'>,
+    session: ClientSession
+  ) {
+    const id = String(comment._id);
+    const removed = await this.comments.updateOne(
+      { _id: id, isDeleted: { $ne: true } },
+      { $set: { text: '', isDeleted: true, deletedAt: new Date() } },
+      { session }
+    );
+    if (!removed.modifiedCount) return String(comment.quote);
+    await this.quotes.updateOne(
+      { _id: comment.quote, commentsCount: { $gt: 0 } },
+      { $inc: { commentsCount: -1 } },
+      { session }
+    );
+    if (comment.parentComment)
+      await this.comments.updateOne(
+        { _id: comment.parentComment, repliesCount: { $gt: 0 } },
+        { $inc: { repliesCount: -1 } },
+        { session }
+      );
+    await this.notifications.updateMany(
+      { referenceId: comment._id, referenceType: REFERENCE_TYPES.COMMENT },
+      { $set: { isDeleted: true } },
+      { session }
+    );
+    return String(comment.quote);
   }
 }

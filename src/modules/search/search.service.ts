@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types, isObjectIdOrHexString } from 'mongoose';
@@ -94,7 +95,7 @@ export class SearchService {
       pipeline.push(
         {
           $match: {
-            isHiddenBySystem: { $ne: true },
+            ...VISIBLE_QUOTE,
             creator: { $nin: blocked },
             ...(type === 'quotes' ? quoteMatch : { hashtags: new RegExp('^#?' + escaped, 'i') }),
           },

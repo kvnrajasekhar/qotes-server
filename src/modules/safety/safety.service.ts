@@ -172,7 +172,7 @@ export class SafetyService {
     if (
       (!legacy &&
         (username !== undefined ||
-          (targetType !== 'quote' && targetType !== 'user') ||
+          !['quote', 'user', 'comment'].includes(targetType) ||
           typeof targetId !== 'string' ||
           !isObjectIdOrHexString(targetId))) ||
       ((!legacy || reason !== undefined) &&
@@ -182,14 +182,18 @@ export class SafetyService {
     )
       throw new BadRequestException('Invalid report target, reason, or details');
 
-    const type = targetType === 'quote' ? 'QUOTE' : 'USER';
+    const type = targetType === 'quote' ? 'QUOTE' : targetType === 'comment' ? 'COMMENT' : 'USER';
     try {
       return await this.reportModel.db.transaction(async session => {
         await this.lockActiveUser(reporterId, session);
         const targetQuery =
           type === 'QUOTE'
             ? this.quoteModel.exists({ _id: targetId })
-            : this.userModel.exists(legacy ? { username: username.trim() } : { _id: targetId });
+            : type === 'COMMENT'
+              ? this.reportModel.db
+                  .model('Comment')
+                  .exists({ _id: targetId, isDeleted: { $ne: true } })
+              : this.userModel.exists(legacy ? { username: username.trim() } : { _id: targetId });
         const target = await targetQuery.session(session);
         if (!target) throw new NotFoundException('Report target not found');
 
@@ -215,13 +219,6 @@ export class SafetyService {
           },
           { upsert: true, new: true, session }
         );
-        if (type === 'QUOTE' && stats.totalReports >= 10) {
-          await this.quoteModel.updateOne(
-            { _id: target._id },
-            { isHiddenBySystem: true },
-            { session }
-          );
-        }
         return { reportId: report._id, status: stats.status };
       });
     } catch (error) {

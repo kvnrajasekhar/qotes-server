@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from './quote-visibility';
 import { unavailableUserIds } from '../safety/visibility.util';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -14,6 +15,7 @@ interface ViewerQuote {
   isRequote?: boolean;
   parentQuoteId?: unknown;
   isHiddenBySystem?: boolean;
+  isHiddenByModerator?: boolean;
   parent?: unknown;
   parentQuote?: unknown;
 }
@@ -40,7 +42,7 @@ type ParentQuote = ViewerQuote &
   > & { creator?: PublicQuoteCreator | null };
 type DecoratedQuote<Row extends ViewerQuote> = Omit<
   Row,
-  'imageUrl' | 'parent' | 'parentQuote' | 'reactions'
+  'imageUrl' | 'parent' | 'parentQuote' | 'reactions' | 'isHiddenByModerator'
 > & {
   reactions: Record<string, number>;
   userReaction: ReactionType | null;
@@ -79,7 +81,7 @@ export class QuoteViewerService {
       const found = await this.quotes
         .find({
           _id: { $in: ids },
-          isHiddenBySystem: { $ne: true },
+          ...VISIBLE_QUOTE,
           creator: { $nin: excluded },
         })
         .populate<{ creator: PublicQuoteCreator | null }>(
@@ -149,7 +151,7 @@ export class QuoteViewerService {
               creator: viewerId,
               parentQuoteId: { $in: ids },
               isRequote: true,
-              isHiddenBySystem: { $ne: true },
+              ...VISIBLE_QUOTE,
             })
             .select('parentQuoteId')
             .lean(),
@@ -162,6 +164,7 @@ export class QuoteViewerService {
 
     const decorate = <Row extends ViewerQuote>({
       imageUrl: _legacyImage,
+      isHiddenByModerator: _moderation,
       parent: _parent,
       parentQuote: _parentQuote,
       reactions: counts,

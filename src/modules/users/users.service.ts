@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import { unknownAvatarCommit, validateAvatar } from '../../infrastructure/media/avatar-upload';
 import { INotification } from '../../models/notification.model';
 import { writeActivity, publishActivity } from '../notifications/activity.util';
@@ -376,7 +377,7 @@ export class UsersService {
     const query: FilterQuery<IQuote> = {
       creator: userId,
       isRequote: true,
-      isHiddenBySystem: false,
+      ...VISIBLE_QUOTE,
     };
 
     if (cursor) {

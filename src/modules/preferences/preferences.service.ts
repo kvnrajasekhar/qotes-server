@@ -1,3 +1,4 @@
+import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import { unavailableUserIds } from '../safety/visibility.util';
 import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 import {
@@ -44,7 +45,7 @@ export class PreferencesService {
     const quotes = await this.preferenceModel.db
       .model('Quote')
       .find({
-        isHiddenBySystem: { $ne: true },
+        ...VISIBLE_QUOTE,
         creator: { $nin: unavailable },
         _id: {
           $in: data

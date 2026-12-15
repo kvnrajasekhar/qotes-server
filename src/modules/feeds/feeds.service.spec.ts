@@ -35,6 +35,7 @@ describe('personalized feeds', () => {
     await feeds.getDiscoverFeed({ userId });
     for (const [filter] of quotes.find.mock.calls) {
       expect(filter).toMatchObject({
+        isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true },
         _id: { $nin: [hiddenQuote] },
         creator: { $nin: expect.arrayContaining([blocked, hiddenCreator]) },
         author: { $nin: [/^Jane Doe$/i] },

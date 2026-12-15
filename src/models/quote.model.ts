@@ -14,6 +14,7 @@ interface IQuote extends Document {
   isRequote: boolean;
   parentQuoteId?: mongoose.Types.ObjectId;
   isHiddenBySystem: boolean;
+  isHiddenByModerator: boolean;
   createdAt: Date;
 }
 
@@ -37,6 +38,7 @@ const QuoteSchema = new Schema<IQuote>({
   isRequote: { type: Boolean, default: false },
   parentQuoteId: { type: Schema.Types.ObjectId, ref: 'Quote', index: true },
   isHiddenBySystem: { type: Boolean, default: false },
+  isHiddenByModerator: { type: Boolean, default: false, select: false },
   createdAt: { type: Date, default: Date.now },
 });
 

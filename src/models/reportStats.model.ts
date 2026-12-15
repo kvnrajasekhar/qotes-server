@@ -19,6 +19,7 @@ const reportStatsSchema = new Schema<IReportStats>({
 });
 
 reportStatsSchema.index({ status: 1, totalReports: -1 });
+reportStatsSchema.index({ status: 1, _id: -1 });
 reportStatsSchema.index({ lastReportedAt: -1 });
 reportStatsSchema.index({ targetType: 1, status: 1, totalReports: -1 });
 
