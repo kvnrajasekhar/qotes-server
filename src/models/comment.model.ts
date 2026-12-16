@@ -36,8 +36,10 @@ const CommentSchema = new Schema<IComment>({
 });
 
 CommentSchema.index({ quote: 1, createdAt: -1 });
+CommentSchema.index({ quote: 1, _id: 1 });
 CommentSchema.index({ parentComment: 1, createdAt: -1 });
 CommentSchema.index({ author: 1, createdAt: -1 });
+CommentSchema.index({ likes: 1 });
 CommentSchema.index(
   { author: 1, requestKey: 1 },
   { unique: true, partialFilterExpression: { requestKey: { $type: 'string' } } }

@@ -51,6 +51,7 @@ export class CommentsService {
       .session(session ?? null)
       .lean();
     if (!quote) throw new NotFoundException('Quote not found');
+    await this.safety.assertQuoteAvailable(id, session);
     if (quote.creator) {
       const author = await this.users
         .exists({ _id: quote.creator, isBanned: { $ne: true } })
@@ -69,6 +70,7 @@ export class CommentsService {
       .lean();
     if (!comment) throw new NotFoundException('Comment not found');
     await this.visibleQuote(String(comment.quote), viewerId, session);
+    if (comment.isDeleted && !comment.author) return comment;
     if (
       !(await this.users
         .exists({ _id: comment.author, isBanned: { $ne: true } })
@@ -116,8 +118,15 @@ export class CommentsService {
             as: 'account',
           },
         },
-        { $unwind: '$account' },
-        { $match: { 'account.isBanned': { $ne: true } } },
+        { $unwind: { path: '$account', preserveNullAndEmptyArrays: true } },
+        {
+          $match: {
+            $or: [
+              { 'account._id': { $exists: true }, 'account.isBanned': { $ne: true } },
+              { isDeleted: true, author: null },
+            ],
+          },
+        },
         { $sort: { createdAt: -1, _id: -1 } },
         { $limit: limit + 1 },
         {
@@ -144,7 +153,11 @@ export class CommentsService {
       .option({ maxTimeMS: 5000 });
     const { data, pagination } = processPaginatedResults(rows, limit, ['createdAt', '_id']);
     return {
-      comments: data.map(row => ({ ...row, text: row.isDeleted ? null : row.text })),
+      comments: data.map(row => ({
+        ...row,
+        author: row.author?._id ? row.author : null,
+        text: row.isDeleted ? null : row.text,
+      })),
       pagination,
     };
   }

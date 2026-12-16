@@ -30,11 +30,16 @@ function createService(existingReaction?: Partial<IReaction>, priorToggle?: Reco
     countDocuments: jest.fn().mockImplementation(() => Promise.resolve(0)),
   };
   const quoteModel = {
-    findOne: jest.fn().mockReturnValue({
-      select: () => ({ session: () => ({ lean: async () => ({ _id: quoteId, creator: owner }) }) }),
+    findOne: jest.fn(() => {
+      const q = { select: () => q, session: () => q, lean: async () => ({ _id: quoteId, creator: owner, reactions: { clap: 7 } }) };
+      return q;
     }),
     exists: jest.fn().mockImplementation(() => Promise.resolve({ _id: quoteId })),
-    updateOne: jest.fn().mockImplementation(() => Promise.resolve({ matchedCount: 1 })),
+    findOneAndUpdate: jest.fn((_filter: unknown, update: { $inc: Record<string, number> }, _options?: unknown) => {
+      const reactions: Record<string, number> = existingReaction ? { [existingReaction.type!]: 1 } : {};
+      for (const [key, value] of Object.entries(update.$inc)) { const type = key.split('.')[1]; reactions[type] = (reactions[type] ?? 0) + value; }
+      return { select: () => ({ lean: async () => ({ reactions }) }) };
+    }),
   };
   const toggleModel = {
     findOne: jest.fn().mockReturnValue({ session: () => ({ lean: async () => priorToggle ?? null }) }),
@@ -45,7 +50,7 @@ function createService(existingReaction?: Partial<IReaction>, priorToggle?: Reco
   const safety = {
     unavailableUserIds: async () => [],
     assertCanInteract: jest.fn<(user: string, target: string) => Promise<void>>(),
-    lockActiveUser: jest.fn(),
+    lockActiveUser: jest.fn(), assertQuoteAvailable: jest.fn(),
   };
   const cache = { emitQuoteUpdated: jest.fn() };
   const service = new ReactionsService(
@@ -60,15 +65,21 @@ function createService(existingReaction?: Partial<IReaction>, priorToggle?: Reco
 }
 
 describe("ReactionsService", () => {
+  it('reads the stored quote counters without aggregating reactions', async () => {
+    const { service, reactionModel } = createService();
+    expect(await service.getReactionBreakdown(quoteId)).toMatchObject({ total: 7, breakdown: { clap: 7 } });
+    expect(reactionModel.aggregate).not.toHaveBeenCalled();
+  });
   it("adds a reaction and increments quote counters", async () => {
     const { service, reactionModel, quoteModel } = createService();
 
     await expect(service.toggleReaction(userId, quoteId, "insightful", "intent-key-01")).resolves.toMatchObject({
       action: "added",
       userReaction: "insightful",
-      total: 0,
+      total: 1,
     });
 
+    expect(reactionModel.aggregate).not.toHaveBeenCalled();
     expect(reactionModel.create).toHaveBeenCalledWith(
       [
         {
@@ -79,8 +90,8 @@ describe("ReactionsService", () => {
       ],
       expect.objectContaining({ session: expect.any(Object) }),
     );
-    expect(quoteModel.updateOne).toHaveBeenCalledWith(
-      { _id: expect.any(Types.ObjectId) },
+    expect(quoteModel.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: expect.any(Types.ObjectId), deletionRequestedAt: { $exists: false }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true } },
       { $inc: { "reactions.insightful": 1 } },
       expect.objectContaining({ session: expect.any(Object) }),
     );
@@ -95,11 +106,12 @@ describe("ReactionsService", () => {
     await expect(service.toggleReaction(userId, quoteId, "clap", "intent-key-02")).resolves.toMatchObject({
       action: "removed",
       userReaction: null,
+      total: 0,
     });
 
     expect(reactionModel.deleteOne).toHaveBeenCalled();
-    expect(quoteModel.updateOne).toHaveBeenCalledWith(
-      { _id: expect.any(Types.ObjectId) },
+    expect(quoteModel.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: expect.any(Types.ObjectId), deletionRequestedAt: { $exists: false }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true } },
       { $inc: { "reactions.clap": -1 } },
       expect.objectContaining({ session: expect.any(Object) }),
     );
@@ -119,8 +131,8 @@ describe("ReactionsService", () => {
     });
 
     expect(reactionModel.updateOne).toHaveBeenCalled();
-    expect(quoteModel.updateOne).toHaveBeenCalledWith(
-      { _id: expect.any(Types.ObjectId) },
+    expect(quoteModel.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: expect.any(Types.ObjectId), deletionRequestedAt: { $exists: false }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true } },
       {
         $inc: {
           "reactions.clap": -1,

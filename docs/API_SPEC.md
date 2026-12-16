@@ -1906,8 +1906,9 @@ Reaction intent replay does not produce another notice. Changing a reaction repl
 removing a reaction or unfollowing removes the corresponding obsolete notice.
 The inbox and unread count apply the same bidirectional block filter.
 
-Quote deletion transactionally removes its comments, reactions/replay records, bookmarks,
-content exclusions, reports/statistics and related Activity records, and decrements the parent echo count.
+Quote deletion immediately marks the quote unavailable and persists a cleanup job.
+Bounded transactional batches remove its comments, reactions/replay records, bookmarks,
+content exclusions, reports/statistics and related Activity records. Acceptance decrements the parent echo count once.
 Dependent echoes remain hidden, with affected caches invalidated.
 Account deletion also removes reaction replay records and decrements report totals for surviving targets.
 Existing moderation decisions remain in force after a reporter deletes their account.
@@ -2146,3 +2147,116 @@ Deploy the new report queue index `{ status: 1, _id: -1 }` and audit index
 `{ caseId: 1, _id: -1 }` through the usual MongoDB index procedure if automatic
 index creation is disabled. This phase supplies the REST contract; an owner UI,
 live database transaction verification and production rollout are separate work.
+
+## Bounded cleanup and counter reads (Phase 4)
+
+### Deletion acceptance and visibility
+
+`DELETE /quote/:id` still returns HTTP 200 through the existing envelope, with
+`data: { _id, deletionPending: true }`. `DELETE /user/profile/me` retains HTTP 204
+and clears the refresh cookie. These responses acknowledge durable **logical**
+deletion; physical cleanup runs afterward. A quote retry while its tombstone is
+present succeeds without another counter decrement; after physical removal it
+returns 404. Account deletion immediately disables authentication, increments
+the credential version and disconnects sockets, so its old session cannot retry.
+
+Acceptance and its MongoDB job commit in one transaction. Quote/user tombstones
+make new reads and interactions unavailable before cleanup starts. Quote feeds,
+search, profiles, bookmarks, preferences, detail, comments, reactions and Activity
+also check echo ancestry. Deleted/missing sources make dependent echoes entirely
+unavailable, including their commentary. This differs from moderator hiding,
+where otherwise available commentary can still show `parentUnavailable: true`.
+Legacy cycles and chains beyond 20 ancestors fail closed; no bulk legacy repair
+runs automatically. Mutation ancestry is locked in the transaction to serialize
+it with quote/account deletion. Owner moderation cannot restore deletion tombstones.
+
+Deleted-account comments on surviving quotes become anonymous, blank tombstones;
+their replies remain accessible. Stored creation-replay text is removed. Comment,
+reply, follow, bookmark, report and reaction counter adjustments commit with the
+corresponding cleanup batch, so rollback/restart cannot apply the same decrement
+twice. Existing moderation decisions and audit records survive reporter deletion.
+Totals that depend on cleanup converge as batches finish; deletion acceptance does
+not promise that all related physical rows/counters have already been purged.
+
+### Running and observing cleanup
+
+The **single API process** starts a MongoDB-backed deletion runner automatically;
+no Redis/BullMQ deletion queue or extra deletion worker is required. Keep the
+existing notification worker for recovery mail. Start the API using `npm start`
+from the built revision. SIGTERM/SIGINT stop scheduling and wait for the active
+batch. Every transaction processes at most 50 selected records. Descendant and
+retained-echo comment scans checkpoint an `_id` cursor; draining stages select and
+delete bounded ID sets. A fresh API resumes pending jobs from `deletionjobs`.
+Cleanup progresses while the API is running; hosting sleep or downtime delays
+progress until it wakes or restarts.
+
+The runner schedules its next batch after 100 ms when busy and polls every five
+seconds when idle. Failed jobs retain their phase/cursor and retry after 30 seconds;
+failure logs contain no content or recovery payloads. Managed avatar removal has
+a ten-second deadline and runs after database content cleanup, before removing
+the final banned user tombstone. Cloudinary failures therefore do not prevent
+cleanup of comments, quotes and counters; the remaining account/avatar job retries.
+An external delete may finish after its deadline; retrying the same public ID is
+idempotent. Account email/username remain reserved until the final tombstone is removed.
+
+Monitor pending count and oldest `createdAt` in `deletionjobs`, plus `failedAttempts`,
+`lastFailureAt`, `phase` and `dueAt`. API health alone does not establish cleanup
+progress. `attempts` counts committed batch attempts. Completed job records expire
+after seven days; pending records never expire. Preserve this collection in backups.
+Do not reorder numeric job phases, roll back to code that ignores deletion
+visibility, or run multiple deletion runners without coordinating a job migration.
+Multiple API instances and production recovery/load validation remain later phases.
+
+When automatic indexes are disabled, create the schema indexes through the usual
+MongoDB deployment procedure before enabling deletion traffic:
+
+- `deletionjobs`: unique `{ kind: 1, targetId: 1 }`, pending scan
+  `{ completedAt: 1, dueAt: 1, _id: 1 }`, and TTL `{ completedAt: 1 }` with 604800 seconds.
+- `quotes`: `{ creator: 1, deletionMode: 1 }`, `{ parentQuoteId: 1, _id: 1 }`.
+- `comments`: `{ quote: 1, _id: 1 }`, `{ likes: 1 }`.
+- `reactions`: `{ user: 1 }`; `reactiontoggles`: `{ quote: 1 }`.
+- `notifications`: `{ 'metadata.quoteId': 1 }`, `{ 'metadata.originalQuoteId': 1 }`.
+
+Other cleanup lookups reuse existing author, recipient, sender, reference, owner,
+follow, collection, preference and report indexes. Batch draining avoids a global
+sort; cursor-based descendants use the matching compound index.
+Activity lists, unread counts and read-all use the same deletion check over pages
+of 100 notices. This bounds memory, but counts/read-all still scan the eligible
+inbox and ancestry; large inbox latency and existing visibility ID sets must be
+measured in Phase 5 before claiming Twitter-scale capacity.
+
+### Cache and reaction work
+
+Pattern invalidation now uses Redis `SCAN MATCH ... COUNT 200` and `UNLINK` in
+groups of at most 200 keys. Empty scan pages do not end the scan. COUNT is a hint;
+each unlink command remains bounded even if a scan page is larger. Invalidation
+is best effort and non-atomic; concurrent cache writes may survive until their TTL.
+It still walks the matching keyspace incrementally. Redis 4 or newer is required.
+
+Reaction mutations use the quote's updated counter map in the same transaction
+as the reaction and replay record. Breakdown reads use that stored map too; neither
+path aggregates all reactions for a popular quote. Response types, the five reaction
+names, totals and retry semantics remain compatible. Keep the deprecated Kafka
+reaction persistence worker stopped when using the Nest transactional write path.
+
+Check historical counter drift before rollout using the streamed, read-only command:
+
+```powershell
+node scripts/reconcile-reaction-counts.cjs
+```
+
+Set `MONGO_URI` explicitly; the script does not load `.env` or create indexes.
+An intentional `--apply` repairs one quote per transaction against the reaction
+records; it requires a replica set and serializes with live counter writers.
+Progress logs contain counts and the last completed quote ID only. Resume with
+`--after=<checkpoint>`; no repair has been run against production by this phase.
+Dry-run results during concurrent writes are advisory. Cache counts may need to
+expire after a manual repair; normal API counter reads use MongoDB directly.
+
+`npm test` includes isolated failure/restart, counter, deadline, visibility and
+scan-bound regressions. Optional `TEST_MONGO_URI` tests create/drop a uniquely named
+`qotes_phase4_test_*` database for real transaction rollback and contention checks;
+use a dedicated test replica set. `TEST_REDIS_URL` enables the existing isolated
+Redis checks. These fixtures and operation bounds do not establish production
+throughput or a supported capacity target; representative infrastructure benchmarks
+and recovery drills belong to Phase 5.

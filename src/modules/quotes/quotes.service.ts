@@ -1,5 +1,5 @@
 import { VISIBLE_QUOTE } from './quote-visibility';
-import { hideDependentEchoes } from './echo-deletion.util';
+import { DeletionService } from '../deletion/deletion.service';
 import { INotification } from '../../models/notification.model';
 import { writeActivity, publishActivity } from '../notifications/activity.util';
 import {
@@ -32,7 +32,8 @@ export class QuotesService {
     private readonly quoteCache: QuoteCacheService,
     private readonly cacheInvalidation: CacheInvalidationService,
     private readonly safety: SafetyService,
-    private readonly viewer: QuoteViewerService
+    private readonly viewer: QuoteViewerService,
+    private readonly deletion: DeletionService
   ) {}
 
   async createQuote({
@@ -87,6 +88,7 @@ export class QuotesService {
         if (!parentQuote) {
           throw new NotFoundException('Parent quote not found or hidden');
         }
+        await this.safety.assertQuoteAvailable(parentQuoteId, session);
 
         await this.safety.assertCanInteract(creator, parentQuote.creator?.toString(), session);
 
@@ -194,6 +196,7 @@ export class QuotesService {
       .lean();
     if (!quote) throw new NotFoundException('Quote not found');
     const [result] = await this.viewer.serialize([quote], viewerId);
+    if (!result) throw new NotFoundException('Quote not found');
     return result;
   }
 
@@ -232,6 +235,7 @@ export class QuotesService {
       await this.safety.lockActiveUser(creator, session);
       const quote = await this.quoteModel.findById(id).session(session);
       if (!quote) throw new NotFoundException('Quote not found');
+      await this.safety.assertQuoteAvailable(id, session);
       if (String(quote.creator) !== creator) {
         throw new ForbiddenException('Cannot edit another user’s quote');
       }
@@ -282,66 +286,7 @@ export class QuotesService {
 
   async deleteQuote(id: string, creator: string) {
     if (!isObjectIdOrHexString(id)) throw new BadRequestException('Invalid quote ID');
-    const quote = await this.quoteModel.findById(id);
-    if (!quote) throw new NotFoundException('Quote not found');
-    if (quote.creator?.toString() !== creator)
-      throw new ForbiddenException('Cannot delete another user’s quote');
-
-    const hiddenIds = await this.quoteModel.db.transaction(async session => {
-      await this.safety.lockActiveUser(creator, session);
-      const descendantIds = await hideDependentEchoes(this.quoteModel, [quote._id], session);
-      const db = this.quoteModel.db;
-      const result = await this.quoteModel.deleteOne({ _id: quote._id, creator }, { session });
-      if (!result.deletedCount) throw new NotFoundException('Quote not found');
-      const comments = db.model('Comment');
-      const affectedQuoteIds = [quote._id, ...descendantIds];
-      const commentIds = await comments
-        .distinct('_id', { quote: { $in: affectedQuoteIds } })
-        .session(session);
-      await comments.deleteMany({ quote: quote._id }, { session });
-      await db.model('Reaction').deleteMany({ quote: quote._id }, { session });
-      await db.model('ReactionToggle').deleteMany({ quote: quote._id }, { session });
-      await db.model('CollectionItem').deleteMany({ quoteId: quote._id }, { session });
-      await db
-        .model('UserContentPreference')
-        .deleteMany({ type: 'QUOTE', targetId: String(quote._id) }, { session });
-      await db
-        .model('Report')
-        .deleteMany({ targetId: quote._id, targetType: 'QUOTE' }, { session });
-      await db
-        .model('ReportStats')
-        .deleteMany({ targetId: quote._id, targetType: 'QUOTE' }, { session });
-      await db.model('Notification').deleteMany(
-        {
-          $or: [
-            { referenceId: { $in: [quote._id, ...descendantIds, ...commentIds] } },
-            { 'metadata.quoteId': { $in: affectedQuoteIds.map(String) } },
-            { 'metadata.originalQuoteId': { $in: affectedQuoteIds.map(String) } },
-          ],
-        },
-        { session }
-      );
-      if (quote.parentQuoteId)
-        await this.quoteModel.updateOne(
-          { _id: quote.parentQuoteId, requotes: { $gt: 0 } },
-          { $inc: { requotes: -1 } },
-          { session }
-        );
-      await this.userModel.updateOne(
-        { _id: creator, 'stats.quoteCount': { $gt: 0 } },
-        { $inc: { 'stats.quoteCount': -1 } },
-        { session }
-      );
-      return descendantIds;
-    });
-    for (const hiddenId of hiddenIds) this.cacheInvalidation.emitQuoteUpdated(String(hiddenId));
-    if (quote.parentQuoteId) this.cacheInvalidation.emitQuoteUpdated(String(quote.parentQuoteId));
-    if (quote) {
-      // Invalidate quote cache
-      this.cacheInvalidation.emitQuoteDeleted(id, quote.creator?.toString() || '');
-      return quote;
-    }
-    return null;
+    return this.deletion.requestQuote(id, creator);
   }
 
   async getQuotesByUser({

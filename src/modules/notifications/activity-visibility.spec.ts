@@ -25,7 +25,7 @@ function setup() {
   jest.spyOn(Quote, 'distinct').mockResolvedValue([hidden] as never);
   jest.spyOn(Comment, 'distinct').mockResolvedValue([comment] as never);
   const count = jest.spyOn(Notification, 'countDocuments').mockResolvedValue(2 as never);
-  const find = jest.spyOn(Notification, 'find').mockReturnValue(query([]) as never);
+  const find = jest.spyOn(Notification, 'find').mockImplementation(((filter: Record<string, unknown>) => query(filter.isRead === false ? [{ _id: new Types.ObjectId(), createdAt: new Date() }, { _id: new Types.ObjectId(), createdAt: new Date() }] : [])) as never);
   const emit = jest.fn();
   const to = jest.fn((_room: string) => ({ emit }));
   jest.mocked(getIO).mockReturnValue({ to } as never);
@@ -34,7 +34,7 @@ function setup() {
 
 describe('Activity destination visibility and badge parity', () => {
   it('filters quote, comment and metadata links before paging and uses the same filter for socket counts', async () => {
-    const { service, find, count, emit, to } = setup();
+    const { service, find, emit, to } = setup();
     await service.getNotifications(actor, { limit: 1 });
     expect((find.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ $nor: [
       { referenceType: 'Quote', referenceId: { $in: [hidden] } },
@@ -44,7 +44,8 @@ describe('Activity destination visibility and badge parity', () => {
     ] });
     expect(await service.getUnreadCount(actor)).toBe(2);
     await legacy.emitUnreadCount(actor);
-    expect(count.mock.calls[0][0]).toEqual(count.mock.calls[1][0]);
+    const calls = find.mock.calls as unknown as unknown[][];
+    expect(calls[1][0]).toEqual(calls[2][0]);
     expect(to).toHaveBeenCalledWith('user:' + actor);
     expect(emit).toHaveBeenCalledWith('notification:count', { unreadCount: 2 });
   });

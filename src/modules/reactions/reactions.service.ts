@@ -64,6 +64,23 @@ export class ReactionsService {
         action = undefined;
         oldType = undefined;
 
+        await this.safety.lockActiveUser(userId, session);
+        const quote = await this.quoteModel
+          .findOne({
+            _id: quoteObjectId,
+            ...VISIBLE_QUOTE,
+            creator: { $nin: await this.safety.unavailableUserIds(userId, session) },
+          })
+          .select('creator')
+          .session(session)
+          .lean();
+        if (!quote) {
+          throw new NotFoundException('Quote not found');
+        }
+        await this.safety.assertQuoteAvailable(quoteId, session);
+
+        await this.safety.assertCanInteract(userId, quote.creator?.toString(), session);
+
         const prior = await this.toggleModel
           .findOne({ user: userObjectId, quote: quoteObjectId, key: idempotencyKey })
           .session(session)
@@ -78,22 +95,6 @@ export class ReactionsService {
           [{ user: userObjectId, quote: quoteObjectId, key: idempotencyKey, type, response: {} }],
           { session }
         );
-
-        await this.safety.lockActiveUser(userId, session);
-        const quote = await this.quoteModel
-          .findOne({
-            _id: quoteObjectId,
-            ...VISIBLE_QUOTE,
-            creator: { $nin: await this.safety.unavailableUserIds(userId, session) },
-          })
-          .select('creator')
-          .session(session)
-          .lean();
-        if (!quote) {
-          throw new NotFoundException('Quote not found');
-        }
-
-        await this.safety.assertCanInteract(userId, quote.creator?.toString(), session);
 
         const existingReaction = await this.reactionModel
           .findOne({ quote: quoteObjectId, user: userObjectId })
@@ -131,12 +132,15 @@ export class ReactionsService {
         }
 
         const increments = this.getCounterIncrements(nextAction, type, oldType);
-        const quoteUpdate = await this.quoteModel.updateOne(
-          { _id: quoteObjectId },
-          { $inc: increments },
-          { session }
-        );
-        if (quoteUpdate.matchedCount === 0) {
+        const quoteUpdate = await this.quoteModel
+          .findOneAndUpdate(
+            { _id: quoteObjectId, ...VISIBLE_QUOTE },
+            { $inc: increments },
+            { session, new: true }
+          )
+          .select('reactions')
+          .lean();
+        if (!quoteUpdate) {
           throw new NotFoundException('Quote not found');
         }
         if (
@@ -165,15 +169,6 @@ export class ReactionsService {
             });
         }
         action = nextAction;
-        const counts = await this.reactionModel
-          .aggregate<{
-            _id: ReactionType;
-            count: number;
-          }>([
-            { $match: { quote: quoteObjectId, type: { $in: REACTION_TYPES } } },
-            { $group: { _id: '$type', count: { $sum: 1 } } },
-          ])
-          .session(session);
         const breakdown: Record<ReactionType, number> = {
           insightful: 0,
           empowering: 0,
@@ -181,7 +176,12 @@ export class ReactionsService {
           artistic: 0,
           clap: 0,
         };
-        for (const count of counts) breakdown[count._id] = count.count;
+        for (const type of REACTION_TYPES)
+          breakdown[type] = Number(
+            (quoteUpdate.reactions instanceof Map
+              ? quoteUpdate.reactions.get(type)
+              : quoteUpdate.reactions?.[type]) ?? 0
+          );
         committedResponse = {
           quoteId,
           userReaction: nextAction === 'removed' ? null : type,
@@ -225,26 +225,16 @@ export class ReactionsService {
 
   async getReactionBreakdown(quoteId: string, viewerId?: string) {
     const quoteObjectId = this.toObjectId(quoteId, 'quote ID');
-    await this.ensureQuoteExists(quoteObjectId, viewerId);
-
-    const breakdown: Record<IReaction['type'], number> = {
-      insightful: 0,
-      empowering: 0,
-      resonant: 0,
-      artistic: 0,
-      clap: 0,
-    };
-    const counts = await this.reactionModel.aggregate<{
-      _id: IReaction['type'];
-      count: number;
-    }>([
-      { $match: { quote: quoteObjectId, type: { $in: REACTION_TYPES } } },
-      { $group: { _id: '$type', count: { $sum: 1 } } },
-    ]);
-
-    for (const count of counts) {
-      breakdown[count._id] = count.count;
-    }
+    const quote = await this.ensureQuoteExists(quoteObjectId, viewerId);
+    const breakdown = Object.fromEntries(
+      REACTION_TYPES.map(type => [
+        type,
+        Number(
+          (quote.reactions instanceof Map ? quote.reactions.get(type) : quote.reactions?.[type]) ??
+            0
+        ),
+      ])
+    ) as Record<ReactionType, number>;
 
     return {
       quoteId,
@@ -375,12 +365,17 @@ export class ReactionsService {
 
   private async ensureQuoteExists(quoteId: Types.ObjectId, viewerId?: string) {
     const blocked = await this.safety.unavailableUserIds(viewerId);
-    const quote = await this.quoteModel.exists({
-      _id: quoteId,
-      ...VISIBLE_QUOTE,
-      creator: { $nin: blocked },
-    });
+    const quote = await this.quoteModel
+      .findOne({
+        _id: quoteId,
+        ...VISIBLE_QUOTE,
+        creator: { $nin: blocked },
+      })
+      .select('reactions')
+      .lean();
     if (!quote) throw new NotFoundException('Quote not found');
+    await this.safety.assertQuoteAvailable(String(quoteId));
+    return quote;
   }
 
   private toObjectId(value: string, label: string): Types.ObjectId {

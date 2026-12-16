@@ -34,7 +34,7 @@ function setup() {
   };
   const users = { exists: (..._args: unknown[]) => ({ session: async () => ({ _id: actor }) }), collection: { name: 'users' } };
   const notifications = { create: jest.fn(async (..._args: unknown[]) => [{ recipient: quoteOwner }]), updateMany: jest.fn(async (..._args: unknown[]) => ({})) };
-  const safety = { lockActiveUser: jest.fn(async () => undefined), assertCanInteract: jest.fn(async () => undefined), blockedUserIds: async () => [] };
+  const safety = { assertQuoteAvailable: jest.fn(), lockActiveUser: jest.fn(async () => undefined), assertCanInteract: jest.fn(async () => undefined), blockedUserIds: async () => [] };
   const delivery = { sendRealtimeNotification: jest.fn(async () => true) };
   const cache = { emitQuoteUpdated: jest.fn() };
   const service = new CommentsService(comments as never, quotes as never, users as never, notifications as never, safety as never, delivery as never, cache as never);
@@ -42,6 +42,11 @@ function setup() {
 }
 
 describe('comment writes', () => {
+  it('keeps replies accessible through an anonymous account-deletion tombstone', async () => {
+    const s = setup();
+    Object.assign(s.row, { author: null, isDeleted: true, text: '' });
+    await expect(s.service.replies(String(id), {})).resolves.toMatchObject({ comments: [] });
+  });
   it('requires a stable retry key before writing', async () => {
     const { service, comments } = setup();
     await expect(service.create(quoteId, actor, { text: 'Hello' }, '')).rejects.toThrow('Idempotency-Key');

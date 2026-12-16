@@ -40,9 +40,9 @@ function setup() {
   const users = { updateOne: jest.fn(async (..._args: unknown[]) => ({ matchedCount: 1 })) };
   const cache = { warmUpQuoteCache: jest.fn() };
   const invalidation = { emitQuoteCreated: jest.fn(), emitQuoteDeleted: jest.fn(), emitQuoteUpdated: jest.fn() };
-  const safety = { lockActiveUser: jest.fn(), unavailableUserIds: async () => [] };
+  const safety = { lockActiveUser: jest.fn(), assertQuoteAvailable: jest.fn(), unavailableUserIds: async () => [] };
   const viewer = { serialize: jest.fn(async (rows: unknown[], _viewerId?: string) => rows) };
-  const service = new QuotesService(quotes as never, users as never, {} as never, cache as never, invalidation as never, safety as never, viewer as never);
+  const service = new QuotesService(quotes as never, users as never, {} as never, cache as never, invalidation as never, safety as never, { ...viewer } as never, { requestQuote: jest.fn() } as never);
   return { service, quotes, users, invalidation, session, cleanup, quote, viewer };
 }
 
@@ -68,26 +68,6 @@ describe('quote profile counter', () => {
     expect(invalidation.emitQuoteCreated).not.toHaveBeenCalled();
   });
 
-  it('decrements only after a successful owner deletion, in the same transaction', async () => {
-    const { service, users, quotes, session } = setup();
-    await service.deleteQuote(id, creator);
-    expect(quotes.deleteOne).toHaveBeenCalledWith({ _id: id, creator }, { session });
-    expect(users.updateOne).toHaveBeenCalledWith({ _id: creator, 'stats.quoteCount': { $gt: 0 } }, { $inc: { 'stats.quoteCount': -1 } }, { session });
-  });
-
-  it('does not decrement for a concurrent or repeated deletion', async () => {
-    const { service, quotes, users } = setup();
-    quotes.deleteOne.mockResolvedValueOnce({ deletedCount: 0 });
-    await expect(service.deleteQuote(id, creator)).rejects.toThrow('Quote not found');
-    expect(users.updateOne).not.toHaveBeenCalled();
-  });
-
-  it('rejects another owner without changing their count', async () => {
-    const { service, users, quotes } = setup();
-    await expect(service.deleteQuote(id, new Types.ObjectId().toString())).rejects.toThrow('Cannot delete');
-    expect(quotes.deleteOne).not.toHaveBeenCalled();
-    expect(users.updateOne).not.toHaveBeenCalled();
-  });
 });
 
 describe('quote API integrity and pagination', () => {
@@ -130,39 +110,6 @@ describe('quote API integrity and pagination', () => {
     expect(() => rejectNearDuplicate('Small consistent actions can change the course of an ordinary day.', [previous])).toThrow('too similar');
     expect(() => rejectNearDuplicate('Small consistent actions can change the course of an ordinary week.', [previous])).toThrow('too similar');
     expect(() => rejectNearDuplicate('Patience is a practice that grows slowly.', [previous])).not.toThrow();
-  });
-});
-
-
-describe('quote cleanup consistency', () => {
-  it('hides nested echoes and clears their Activity links without detaching commentary', async () => {
-    const { service, quotes, cleanup, session, invalidation } = setup();
-    const child = new Types.ObjectId();
-    const nested = new Types.ObjectId();
-    const rows = [[{ _id: child }], [{ _id: nested }], []];
-    quotes.find.mockImplementation(() => { const query = { select: () => query, session: () => query, lean: async () => rows.shift() ?? [] }; return query as never; });
-    await service.deleteQuote(id, creator);
-    expect(quotes.updateMany).toHaveBeenCalledWith({ _id: { $in: [child, nested] } }, { $set: { isHiddenBySystem: true } }, { session });
-    expect(invalidation.emitQuoteUpdated).toHaveBeenCalledWith(String(child));
-    expect(invalidation.emitQuoteUpdated).toHaveBeenCalledWith(String(nested));
-    expect(cleanup.deleteMany).toHaveBeenCalledWith(expect.objectContaining({ $or: expect.arrayContaining([{ 'metadata.quoteId': { $in: [id, String(child), String(nested)] } }]) }), { session });
-  });
-  it('cleans dependent data in the deletion transaction and decrements its parent echo count', async () => {
-    const { service, quotes, quote, cleanup, session, invalidation } = setup();
-    quote.parentQuoteId = new Types.ObjectId().toString();
-    await service.deleteQuote(id, creator);
-    expect(cleanup.deleteMany).toHaveBeenCalledWith({ quote: id }, { session });
-    expect(cleanup.deleteMany).toHaveBeenCalledWith({ quoteId: id }, { session });
-    expect(cleanup.deleteMany).toHaveBeenCalledWith({ type: 'QUOTE', targetId: id }, { session });
-    expect(quotes.updateOne).toHaveBeenCalledWith({ _id: quote.parentQuoteId, requotes: { $gt: 0 } }, { $inc: { requotes: -1 } }, { session });
-    expect(invalidation.emitQuoteUpdated).toHaveBeenCalledWith(quote.parentQuoteId);
-  });
-  it('does not report success if dependent cleanup fails', async () => {
-    const { service, cleanup, invalidation, users } = setup();
-    cleanup.deleteMany.mockRejectedValueOnce(new Error('cleanup failed'));
-    await expect(service.deleteQuote(id, creator)).rejects.toThrow('cleanup failed');
-    expect(invalidation.emitQuoteDeleted).not.toHaveBeenCalled();
-    expect(users.updateOne).not.toHaveBeenCalled();
   });
 });
 

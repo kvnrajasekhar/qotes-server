@@ -1,14 +1,19 @@
 import Quote from '../../models/quote.model';
+import { deletionVisibleNotices } from './deletion-visibility';
 import Comment from '../../models/comment.model';
 import { unavailableUserIds } from '../safety/visibility.util';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { isObjectIdOrHexString, Model } from 'mongoose';
+import { isObjectIdOrHexString, Model, FlattenMaps } from 'mongoose';
 
 import Notification, { INotification } from '../../models/notification.model';
 import { NOTIFICATION_CONFIG } from './notification.constants';
 import { getIO } from './notification.socket';
-import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
+import {
+  buildQuoteCursorQuery,
+  encodeCursor,
+  processPaginatedResults,
+} from '../../shared/utils/cursor.util';
 
 declare global {
   var userSocketMap: Map<string, Set<string>> | undefined;
@@ -80,6 +85,8 @@ export class NotificationsService {
         }))
       )
         return false;
+      if (!(await deletionVisibleNotices(this.notificationModel.db, [notification])).length)
+        return false;
       io.to('user:' + recipientId).emit('notification.created', notification);
       io.to('user:' + recipientId).emit('notification:new', notification);
       await this.emitUnreadCount(recipientId);
@@ -149,6 +156,16 @@ export class NotificationsService {
     };
   }
 
+  private async visibleBatch(filter: Record<string, unknown>, after?: string) {
+    const rows = await this.notificationModel
+      .find({ ...filter, ...(after && { $and: [buildQuoteCursorQuery(after)] }) })
+      .populate('sender', 'username avatarUrl')
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(100)
+      .lean();
+    return { rows, visible: await deletionVisibleNotices(this.notificationModel.db, rows) };
+  }
+
   async getNotifications(
     userId: string,
     {
@@ -174,12 +191,16 @@ export class NotificationsService {
         Object.assign(query, buildQuoteCursorQuery(cursor));
       }
 
-      const notifications = await this.notificationModel
-        .find(query)
-        .populate('sender', 'username avatarUrl')
-        .sort({ createdAt: -1, _id: -1 })
-        .limit(sanitizedLimit + 1)
-        .lean();
+      const notifications: FlattenMaps<INotification>[] = [];
+      let after: string | undefined;
+      while (notifications.length <= sanitizedLimit) {
+        const { rows, visible } = await this.visibleBatch(query, after);
+        notifications.push(...visible);
+        if (rows.length < 100) break;
+        const last = rows[rows.length - 1];
+        after = encodeCursor({ createdAt: last.createdAt, _id: String(last._id) });
+      }
+      notifications.splice(sanitizedLimit + 1);
 
       const { data, pagination } = processPaginatedResults(notifications, sanitizedLimit, [
         'createdAt',
@@ -208,6 +229,8 @@ export class NotificationsService {
       if (!notification) {
         throw new NotFoundException('Notification not found');
       }
+      if (!(await deletionVisibleNotices(this.notificationModel.db, [notification])).length)
+        throw new NotFoundException('Notification not found');
 
       if (notification.isRead) {
         await this.emitUnreadCount(userId);
@@ -228,18 +251,27 @@ export class NotificationsService {
 
   async markAllAsRead(userId: string) {
     try {
-      const result = await this.notificationModel.updateMany(
-        {
-          ...(await this.inboxFilter(userId)),
-          isRead: false,
-        },
-        { isRead: true }
-      );
+      const filter = { ...(await this.inboxFilter(userId)), isRead: false };
+      let modifiedCount = 0;
+      let after: string | undefined;
+      for (;;) {
+        const { rows, visible } = await this.visibleBatch(filter, after);
+        if (visible.length)
+          modifiedCount += (
+            await this.notificationModel.updateMany(
+              { _id: { $in: visible.map(row => row._id) }, recipient: userId, isRead: false },
+              { isRead: true }
+            )
+          ).modifiedCount;
+        if (rows.length < 100) break;
+        const last = rows[rows.length - 1];
+        after = encodeCursor({ createdAt: last.createdAt, _id: String(last._id) });
+      }
 
       await this.emitUnreadCount(userId);
 
       return {
-        modifiedCount: result.modifiedCount,
+        modifiedCount,
       };
     } catch (error) {
       console.error('Error marking all notifications as read:', error);
@@ -248,11 +280,21 @@ export class NotificationsService {
   }
 
   async getUnreadCount(userId: string): Promise<number> {
+    // shortcut: page eligible notices for deletion-aware counts; benchmark an indexed join at large inbox volume.
     try {
-      const count = await this.notificationModel.countDocuments({
+      const filter = {
         ...(await this.inboxFilter(userId)),
         isRead: false,
-      });
+      };
+      let count = 0;
+      let after: string | undefined;
+      for (;;) {
+        const { rows, visible } = await this.visibleBatch(filter, after);
+        count += visible.length;
+        if (rows.length < 100) break;
+        const last = rows[rows.length - 1];
+        after = encodeCursor({ createdAt: last.createdAt, _id: String(last._id) });
+      }
       return count;
     } catch (error) {
       console.error('Error getting unread count:', error);

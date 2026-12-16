@@ -21,7 +21,7 @@ const actor = String(new Types.ObjectId());
 const banned = new Types.ObjectId();
 const blocked = new Types.ObjectId();
 function query(rows: unknown[]) { const q = { sort: () => q, limit: () => q, select: () => q, populate: () => q, session: () => q, lean: async () => rows }; return q; }
-const safety = { unavailableUserIds: async () => [banned, blocked], isBlocked: async () => false, assertCanInteract: async () => {} };
+const safety = { unavailableUserIds: async () => [banned, blocked], isBlocked: async () => false, assertCanInteract: async () => {}, assertQuoteAvailable: async () => {} };
 const viewer = { serialize: async (rows: unknown[]) => rows };
 
 describe('shared banned-account visibility', () => {
@@ -51,10 +51,10 @@ describe('shared banned-account visibility', () => {
   });
   it('filters quote detail and list counts with the same banned-creator rule', async () => {
     const quotes = { find: jest.fn((..._args: unknown[]) => query([])), findOne: jest.fn((..._args: unknown[]) => ({ populate: () => ({ lean: async () => null }) })), countDocuments: jest.fn(async (..._args: unknown[]) => 0) };
-    const service = new QuotesService(quotes as never, {} as never, {} as never, {} as never, {} as never, safety as never, viewer as never);
+    const service = new QuotesService(quotes as never, {} as never, {} as never, {} as never, {} as never, safety as never, viewer as never, {} as never);
     await service.getAllQuotes();
-    expect(quotes.find).toHaveBeenCalledWith({ creator: { $nin: [banned, blocked] }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true } });
-    expect(quotes.countDocuments).toHaveBeenCalledWith({ creator: { $nin: [banned, blocked] }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true } });
+    expect(quotes.find).toHaveBeenCalledWith({ creator: { $nin: [banned, blocked] }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true }, deletionRequestedAt: { $exists: false } });
+    expect(quotes.countDocuments).toHaveBeenCalledWith({ creator: { $nin: [banned, blocked] }, isHiddenBySystem: { $ne: true }, isHiddenByModerator: { $ne: true }, deletionRequestedAt: { $exists: false } });
     await expect(service.getQuoteById(String(new Types.ObjectId()))).rejects.toMatchObject({ status: 404 });
     expect(quotes.findOne).toHaveBeenCalledWith(expect.objectContaining({ creator: { $nin: [banned, blocked] } }));
   });
@@ -79,15 +79,15 @@ describe('shared banned-account visibility', () => {
     const pipeline = items.aggregate.mock.calls[0][0] as Record<string, unknown>[];
     const match = pipeline.findIndex(stage => JSON.stringify(stage).includes('quote.creator'));
     const limit = pipeline.findIndex(stage => '$limit' in stage);
-    expect(pipeline[match]).toEqual({ $match: { 'quote.isHiddenBySystem': { $ne: true }, 'quote.isHiddenByModerator': { $ne: true }, 'quote.creator': { $nin: [banned, blocked] } } });
+    expect(pipeline[match]).toEqual({ $match: { 'quote.isHiddenBySystem': { $ne: true }, 'quote.isHiddenByModerator': { $ne: true }, 'quote.deletionRequestedAt': { $exists: false }, 'quote.creator': { $nin: [banned, blocked] } } });
     expect(match).toBeLessThan(limit);
   });
   it('filters banned reaction participants and banned quote creators for guests', async () => {
-    const quotes = { exists: jest.fn(async (..._args: unknown[]) => ({ _id: new Types.ObjectId() })) };
+    const quotes = { findOne: jest.fn((..._args: unknown[]) => ({ select: () => ({ lean: async () => ({ _id: new Types.ObjectId() }) }) })) };
     const reactions = { aggregate: jest.fn(async (..._args: unknown[]) => []), countDocuments: async () => 0 };
     const service = new ReactionsService(reactions as never, quotes as never, {} as never, safety as never, {} as never);
     await service.getReactionUsers({ quoteId: String(new Types.ObjectId()) });
-    expect(quotes.exists).toHaveBeenCalledWith(expect.objectContaining({ creator: { $nin: [banned, blocked] } }));
+    expect(quotes.findOne).toHaveBeenCalledWith(expect.objectContaining({ creator: { $nin: [banned, blocked] } }));
     const pipeline = reactions.aggregate.mock.calls[0][0] as Record<string, unknown>[];
     expect(pipeline[0]).toMatchObject({ $match: { user: { $nin: [banned, blocked] } } });
     expect(pipeline).toContainEqual({ $match: { 'user.isBanned': { $ne: true } } });
@@ -95,12 +95,12 @@ describe('shared banned-account visibility', () => {
   it('uses the same sender visibility for REST and legacy socket unread counts', async () => {
     const users = jest.spyOn(User, 'find').mockReturnValue(query([{ _id: banned }]) as never);
     const blocks = jest.spyOn(Block, 'find').mockReturnValue(query([{ blocker: actor, blocked }]) as never);
-    const count = jest.spyOn(Notification, 'countDocuments').mockResolvedValue(0 as never);
+    const count = jest.spyOn(Notification, 'find').mockReturnValue(query([]) as never);
     const hidden = jest.spyOn(Quote, 'distinct').mockResolvedValue([] as never);
     try {
       await new NotificationsService(Notification).getUnreadCount(actor);
       await notificationService.getUnreadCount(actor);
-      for (const [filter] of count.mock.calls) expect(filter).toMatchObject({ recipient: actor, sender: { $nin: [banned, blocked] } });
+      for (const [filter] of count.mock.calls as unknown as unknown[][]) expect(filter).toMatchObject({ recipient: actor, sender: { $nin: [banned, blocked] } });
       expect(count).toHaveBeenCalledTimes(2);
     } finally { users.mockRestore(); blocks.mockRestore(); count.mockRestore(); hidden.mockRestore(); }
   });
@@ -113,7 +113,7 @@ describe('socket delivery visibility', () => {
     const blocks = jest.spyOn(Block, 'find').mockReturnValue(query([]) as never);
     const hidden = jest.spyOn(Quote, 'distinct').mockResolvedValue([] as never);
     const exists = jest.spyOn(Notification, 'exists').mockResolvedValue({ _id: new Types.ObjectId(actor) });
-    const count = jest.spyOn(Notification, 'countDocuments').mockResolvedValue(0 as never);
+    const count = jest.spyOn(Notification, 'find').mockReturnValue(query([]) as never);
     const emit = jest.fn();
     const to = jest.fn(() => ({ emit }));
     jest.mocked(getIO).mockReturnValue({ to } as never);

@@ -1,3 +1,4 @@
+jest.mock('./deletion-visibility', () => ({ deletionVisible: async (_db: unknown, rows: unknown[]) => rows }));
 import { describe, expect, it, jest } from '@jest/globals';
 import { Types } from 'mongoose';
 import { QuoteViewerService } from './quote-viewer.service';

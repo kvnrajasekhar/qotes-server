@@ -1,4 +1,5 @@
 import { VISIBLE_QUOTE } from './quote-visibility';
+import { deletionVisible } from './deletion-visibility';
 import { unavailableUserIds } from '../safety/visibility.util';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -16,6 +17,9 @@ interface ViewerQuote {
   parentQuoteId?: unknown;
   isHiddenBySystem?: boolean;
   isHiddenByModerator?: boolean;
+  deletionRequestedAt?: Date;
+  deletionMode?: string;
+  deletionRevision?: number;
   parent?: unknown;
   parentQuote?: unknown;
 }
@@ -42,7 +46,14 @@ type ParentQuote = ViewerQuote &
   > & { creator?: PublicQuoteCreator | null };
 type DecoratedQuote<Row extends ViewerQuote> = Omit<
   Row,
-  'imageUrl' | 'parent' | 'parentQuote' | 'reactions' | 'isHiddenByModerator'
+  | 'imageUrl'
+  | 'parent'
+  | 'parentQuote'
+  | 'reactions'
+  | 'isHiddenByModerator'
+  | 'deletionRequestedAt'
+  | 'deletionMode'
+  | 'deletionRevision'
 > & {
   reactions: Record<string, number>;
   userReaction: ReactionType | null;
@@ -102,6 +113,7 @@ export class QuoteViewerService {
     quotes: T[],
     viewerId?: string
   ): Promise<QuoteResponse<T>[]> {
+    quotes = await deletionVisible(this.quotes.db, quotes);
     if (!quotes.length) return [];
     const parents = await this.echoParents(quotes, viewerId);
     const originalFor = (quote: ViewerQuote): ParentQuote | null => {
@@ -165,6 +177,9 @@ export class QuoteViewerService {
     const decorate = <Row extends ViewerQuote>({
       imageUrl: _legacyImage,
       isHiddenByModerator: _moderation,
+      deletionRequestedAt: _deletionDate,
+      deletionMode: _deletionMode,
+      deletionRevision: _deletionRevision,
       parent: _parent,
       parentQuote: _parentQuote,
       reactions: counts,

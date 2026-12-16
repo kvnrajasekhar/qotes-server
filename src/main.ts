@@ -70,6 +70,7 @@ async function bootstrap() {
   // Apply global exception filter for standardized error handling
   app.useGlobalFilters(new HttpExceptionFilter());
 
+  app.enableShutdownHooks(['SIGTERM', 'SIGINT']);
   const port = process.env.PORT || 3000;
   const server = await app.listen(port, '0.0.0.0');
 

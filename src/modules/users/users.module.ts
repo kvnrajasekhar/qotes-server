@@ -1,3 +1,4 @@
+import { DeletionModule } from '../deletion/deletion.module';
 import { AccountDeletionService } from './account-deletion.service';
 import { QuoteViewerModule } from '../quotes/quote-viewer.module';
 import { SafetyModule } from '../safety/safety.module';
@@ -17,6 +18,7 @@ import { AuthModule } from '../auth/auth.module';
 
 @Module({
   imports: [
+    DeletionModule,
     SafetyModule,
     QuoteViewerModule,
     MongooseModule.forFeature([

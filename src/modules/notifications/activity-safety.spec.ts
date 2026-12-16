@@ -50,7 +50,7 @@ describe('Activity persistence and inbox boundaries', () => {
   await service.getNotifications(actor, { cursor: page.pagination.cursor!, limit: 1 });
   expect(find.mock.calls[1][0]).toMatchObject({ recipient: actor, sender: { $nin: [peer] }, $or: expect.any(Array) });
   await service.getUnreadCount(actor);
-  expect(countDocuments).toHaveBeenCalledWith(expect.objectContaining({ recipient: actor, sender: { $nin: [peer] }, isDeleted: false, isRead: false }));
+  expect(find).toHaveBeenCalledWith(expect.objectContaining({ recipient: actor, sender: { $nin: [peer] }, isDeleted: false, isRead: false }));
   await expect(service.getNotifications(actor, { cursor: 'bad' })).rejects.toThrow('Invalid quote cursor');
   await expect(service.markAsRead('bad', actor)).rejects.toThrow('Invalid notification ID');
  });
@@ -136,33 +136,9 @@ describe('safety preference and deletion ownership', () => {
   expect(deleteOne).toHaveBeenCalledWith({ _id: peer, userId: actor });
   await expect(service.remove(actor, 'bad')).rejects.toThrow('Invalid preference ID');
  });
- it('hides nested echoes on account deletion while retaining commentary ancestry', async () => {
-  const session = {};
-  const root = new Types.ObjectId();
-  const child = new Types.ObjectId();
-  const nested = new Types.ObjectId();
-  const quoteRows = [[{ _id: root }], [{ _id: child }], [{ _id: nested }], []];
-  const models = new Map<string, any>();
-  for (const name of ['Quote', 'Follow', 'CollectionItem', 'Reaction', 'Collection', 'Comment', 'Notification', 'Block', 'UserContentPreference', 'Report', 'ReportStats', 'Token', 'ReactionToggle']) models.set(name, { find: () => chain(name === 'Quote' ? quoteRows.shift() ?? [] : []), deleteMany: jest.fn(async () => ({})), updateOne: jest.fn(async () => ({})), distinct: () => ({ session: async () => [] }), updateMany: jest.fn(async () => ({})) });
-  const users = { db: { model: (name: string) => models.get(name), transaction: async (fn: (session: object) => unknown) => fn(session) }, findOneAndDelete: () => ({ select: () => ({ lean: async () => ({ avatarUrl: null }) }) }) };
-  const cache = { emitUserDeleted: jest.fn(), emitQuoteDeleted: jest.fn(), emitQuoteUpdated: jest.fn() };
-  const service = new AccountDeletionService(users as never, {} as never, cache as never);
-  await service.delete(actor);
-  expect(models.get('Quote').updateMany).toHaveBeenCalledTimes(1);
-  expect(models.get('Quote').updateMany).toHaveBeenCalledWith({ _id: { $in: [child, nested] } }, { $set: { isHiddenBySystem: true } }, { session });
-  expect(cache.emitQuoteDeleted).toHaveBeenCalledWith(String(root), actor);
-  expect(cache.emitQuoteUpdated).toHaveBeenCalledWith(String(child));
-  expect(cache.emitQuoteUpdated).toHaveBeenCalledWith(String(nested));
-  expect(models.get('Notification').deleteMany).toHaveBeenCalledWith(expect.objectContaining({ $or: expect.arrayContaining([{ 'metadata.quoteId': { $in: [root, child, nested].map(String) } }]) }), { session });
- });
- it('decrements report totals for surviving targets and clears reaction replay records on account deletion', async () => {
-  const session = {};
-  const models = new Map<string, { find: (...args: unknown[]) => ReturnType<typeof chain>; deleteMany: ReturnType<typeof jest.fn>; updateOne: ReturnType<typeof jest.fn>; distinct: (...args: unknown[]) => { session: () => Promise<unknown[]> }; updateMany: ReturnType<typeof jest.fn> }>();
-  for (const name of ['Quote', 'Follow', 'CollectionItem', 'Reaction', 'Collection', 'Comment', 'Notification', 'Block', 'UserContentPreference', 'Report', 'ReportStats', 'Token', 'ReactionToggle']) models.set(name, { find: () => chain(name === 'Report' ? [{ targetId: peer }] : []), deleteMany: jest.fn(async () => ({})), updateOne: jest.fn(async () => ({})), distinct: () => ({ session: async () => [] }), updateMany: jest.fn(async () => ({})) });
-  const users = { db: { model: (name: string) => models.get(name), transaction: async (fn: (session: object) => unknown) => fn(session) }, findOneAndDelete: () => ({ select: () => ({ lean: async () => ({ avatarUrl: null }) }) }) };
-  const service = new AccountDeletionService(users as never, {} as never, { emitUserDeleted: () => {} } as never);
-  await service.delete(actor);
-  expect(models.get('ReportStats')!.updateOne).toHaveBeenCalledWith({ targetId: peer, totalReports: { $gt: 0 } }, { $inc: { totalReports: -1 } }, { session });
-  expect(models.get('ReactionToggle')!.deleteMany).toHaveBeenCalledWith({ $or: [{ user: new Types.ObjectId(actor) }, { quote: { $in: [] } }] }, { session });
+ it('delegates account deletion to the durable deletion service', async () => {
+  const requestAccount = jest.fn(async (_id: string) => {});
+  await new AccountDeletionService({ requestAccount } as never).delete(actor);
+  expect(requestAccount).toHaveBeenCalledWith(actor);
  });
 });

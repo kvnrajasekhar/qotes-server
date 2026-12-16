@@ -1,4 +1,5 @@
 import { unavailableUserIds } from './visibility.util';
+import { deletionVisible } from '../quotes/deletion-visibility';
 import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
 import {
   BadRequestException,
@@ -55,6 +56,18 @@ export class SafetyService {
 
   async unavailableUserIds(viewerId?: string | null, session?: ClientSession) {
     return unavailableUserIds(this.userModel.db, viewerId, session);
+  }
+
+  async assertQuoteAvailable(id: string, session?: ClientSession) {
+    const quote = await this.quoteModel
+      .findById(id)
+      .session(session ?? null)
+      .lean();
+    if (
+      !quote ||
+      !(await deletionVisible(this.quoteModel.db, [quote], session, Boolean(session))).length
+    )
+      throw new NotFoundException('Quote not found');
   }
 
   async isBlocked(userId: string, targetId: string, session?: ClientSession) {

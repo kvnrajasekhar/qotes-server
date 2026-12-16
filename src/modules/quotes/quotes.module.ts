@@ -1,3 +1,4 @@
+import { DeletionModule } from '../deletion/deletion.module';
 import { QuoteViewerModule } from './quote-viewer.module';
 import { SafetyModule } from '../safety/safety.module';
 import { Module, forwardRef } from '@nestjs/common';
@@ -13,6 +14,7 @@ import { CacheModule } from '../../infrastructure/cache/cache.module';
 
 @Module({
   imports: [
+    DeletionModule,
     SafetyModule,
     QuoteViewerModule,
     AuthModule,

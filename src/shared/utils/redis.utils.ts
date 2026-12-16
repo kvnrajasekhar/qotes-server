@@ -173,15 +173,20 @@ const cacheGetOrSet = async <T>(
 
 const cacheDelPattern = async (pattern: string): Promise<number> => {
   try {
-    const keys = await redis.keys(pattern);
-    if (keys.length === 0) return 0;
-
-    const result = await redis.del(...keys);
+    let cursor = '0';
+    let result = 0;
+    do {
+      const [next, keys] = await redis.scan(cursor, 'MATCH', pattern, 'COUNT', 200);
+      cursor = next;
+      // COUNT is a hint; also bound each unlink command if Redis returns a larger page.
+      for (let offset = 0; offset < keys.length; offset += 200) {
+        result += await redis.unlink(...keys.slice(offset, offset + 200));
+      }
+    } while (cursor !== '0');
     logger.debug('Redis cache pattern delete', {
       service: 'redis',
       operation: 'delPattern',
       pattern,
-      keysCount: keys.length,
       result,
     });
     return result;

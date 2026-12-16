@@ -24,6 +24,7 @@ interface IUser extends Document {
   stats: IUserStats;
   preferences: IUserPreferences;
   isBanned: boolean;
+  deletionRequestedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -61,6 +62,7 @@ const UserSchema = new Schema<IUser>(
       authors: { type: [String], default: [] },
     },
     isBanned: { type: Boolean, default: false },
+    deletionRequestedAt: Date,
   },
   {
     timestamps: true,

@@ -95,7 +95,7 @@ export class AdminService {
     let current = quote;
     const seen = new Set<string>();
     for (let depth = 0; depth <= 20; depth++) {
-      if (!current || seen.has(String(current._id))) break;
+      if (!current || current.deletionRequestedAt || seen.has(String(current._id))) break;
       seen.add(String(current._id));
       if (
         current.creator &&
@@ -165,7 +165,11 @@ export class AdminService {
         if (target === actor)
           throw new BadRequestException('Owner cannot suspend or restore their own account');
         const suspended = action === 'SUSPEND_USER';
-        if (!(await this.users.exists({ _id: target }).session(session)))
+        if (
+          !(await this.users
+            .exists({ _id: target, deletionRequestedAt: { $exists: false } })
+            .session(session))
+        )
           throw new NotFoundException('User not found');
         await this.users.updateOne(
           { _id: target, isBanned: { $ne: suspended } },

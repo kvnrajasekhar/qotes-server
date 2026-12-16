@@ -1,3 +1,4 @@
+import { deletionVisible } from '../quotes/deletion-visibility';
 import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import { unavailableUserIds } from '../safety/visibility.util';
 import { buildQuoteCursorQuery, processPaginatedResults } from '../../shared/utils/cursor.util';
@@ -42,7 +43,7 @@ export class PreferencesService {
       })
       .select('username')
       .lean();
-    const quotes = await this.preferenceModel.db
+    const candidates = await this.preferenceModel.db
       .model('Quote')
       .find({
         ...VISIBLE_QUOTE,
@@ -53,8 +54,9 @@ export class PreferencesService {
             .map(row => row.targetId),
         },
       })
-      .select('text')
+      .select('text creator isRequote parentQuoteId deletionRequestedAt')
       .lean();
+    const quotes = await deletionVisible(this.preferenceModel.db, candidates);
     return {
       preferences: data.map(row => ({
         ...row,

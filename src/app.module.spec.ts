@@ -1,3 +1,4 @@
+jest.mock('./modules/deletion/deletion.runner', () => ({ DeletionRunner: class {} }));
 import Block from './models/block.model';
 import { AdminService } from './modules/admin/admin.service';
 import cookieParser from 'cookie-parser';
@@ -549,7 +550,7 @@ describe('AppModule route wiring', () => {
       const activity = await fetch(base + '/notification');
       expect(activity.status).toBe(200);
       expect(await activity.json()).toMatchObject({ data: { notifications: [], pagination: { cursor: null, hasMore: false } } });
-      expect(count).toHaveBeenCalledWith(expect.objectContaining({ sender: { $nin: [blocked] }, $nor: expect.arrayContaining([{ referenceType: 'Quote', referenceId: { $in: [hiddenQuote] } }]) }));
+      expect(find.mock.calls as unknown as unknown[][]).toContainEqual([expect.objectContaining({ sender: { $nin: [blocked] }, $nor: expect.arrayContaining([{ referenceType: 'Quote', referenceId: { $in: [hiddenQuote] } }]) })]);
       expect((find.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ sender: { $nin: [blocked] } });
       expect(connection.model(Block.modelName).collection.name).toBe('blocks');
       expect(Block.collection.name).toBe('blocks');

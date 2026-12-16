@@ -22,7 +22,7 @@ describe('Bookmarks', () => {
       findOne: () => ({ select: () => ({ session: () => ({ lean: async () => ({ creator: owner }) }) }) }),
       updateOne: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     };
-    const safety = { unavailableUserIds: async () => [], assertCanInteract: jest.fn(), lockActiveUser: jest.fn() };
+    const safety = { assertQuoteAvailable: jest.fn(), unavailableUserIds: async () => [], assertCanInteract: jest.fn(), lockActiveUser: jest.fn() };
     const cache = { emitCollectionUpdated: jest.fn(), emitQuoteUpdated: jest.fn() };
     const service = new CollectionsService(collections as never, items as never, quotes as never, {} as never, safety as never, cache as never);
     return { service, owner, collectionId, quoteId, session, collections, items, quotes };

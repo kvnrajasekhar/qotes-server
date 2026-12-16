@@ -15,6 +15,9 @@ interface IQuote extends Document {
   parentQuoteId?: mongoose.Types.ObjectId;
   isHiddenBySystem: boolean;
   isHiddenByModerator: boolean;
+  deletionRequestedAt?: Date;
+  deletionMode?: 'REMOVE' | 'RETAIN';
+  deletionRevision?: number;
   createdAt: Date;
 }
 
@@ -39,10 +42,15 @@ const QuoteSchema = new Schema<IQuote>({
   parentQuoteId: { type: Schema.Types.ObjectId, ref: 'Quote', index: true },
   isHiddenBySystem: { type: Boolean, default: false },
   isHiddenByModerator: { type: Boolean, default: false, select: false },
+  deletionRequestedAt: Date,
+  deletionMode: { type: String, enum: ['REMOVE', 'RETAIN'], select: false },
+  deletionRevision: { type: Number, default: 0, select: false },
   createdAt: { type: Date, default: Date.now },
 });
 
 QuoteSchema.index({ creator: 1, createdAt: -1, _id: -1 });
+QuoteSchema.index({ creator: 1, deletionMode: 1 });
+QuoteSchema.index({ parentQuoteId: 1, _id: 1 });
 QuoteSchema.index({ createdAt: -1 });
 QuoteSchema.index({ createdAt: -1, _id: -1 });
 QuoteSchema.index({ category: 1, createdAt: -1 });

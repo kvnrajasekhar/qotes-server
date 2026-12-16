@@ -114,6 +114,7 @@ export class CollectionsService {
         $match: {
           'quote.isHiddenBySystem': { $ne: true },
           'quote.isHiddenByModerator': { $ne: true },
+          'quote.deletionRequestedAt': { $exists: false },
           'quote.creator': { $nin: blocked },
         },
       },
@@ -149,6 +150,7 @@ export class CollectionsService {
           .session(session)
           .lean();
         if (!quote) throw new NotFoundException('Quote not found');
+        await this.safety.assertQuoteAvailable(quoteId, session);
         await this.safety.assertCanInteract(owner, quote.creator?.toString(), session);
 
         const [created] = await this.items.create([{ collectionId, quoteId }], { session });
