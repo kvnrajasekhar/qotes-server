@@ -26,8 +26,8 @@ import { createApiValidationPipe } from './shared/validation/api-validation.pipe
 import { HttpExceptionFilter } from './shared/filters/http-exception.filter';
 import { redis } from './shared/utils/redis.utils';
 
-jest.mock('./shared/utils/redis.utils', () => ({ redis: { eval: jest.fn() } }));
-jest.mock('./infrastructure/kafka/config/kafka.config', () => ({ producer: {}, isKafkaConnected: () => false }));
+jest.mock('./shared/utils/redis.utils', () => ({ redis: { eval: jest.fn(), disconnect: jest.fn() } }));
+jest.mock('./infrastructure/kafka/config/kafka.config', () => ({ producer: {}, isKafkaConnected: () => false, disconnectKafka: jest.fn(async () => {}) }));
 
 const connection = createConnection();
 

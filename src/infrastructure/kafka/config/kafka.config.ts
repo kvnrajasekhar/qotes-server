@@ -12,12 +12,13 @@ const kafkaBrokers = (process.env.KAFKA_BROKERS || '')
   .split(',')
   .map(broker => broker.trim())
   .filter(Boolean);
+const kafkaEnabled = process.env.ENABLE_KAFKA === 'true';
 
-if (kafkaBrokers.length === 0) {
+if (kafkaEnabled && kafkaBrokers.length === 0) {
   throw new Error('KAFKA_BROKERS environment variable is required');
 }
 
-if (!process.env.KAFKA_USERNAME || !process.env.KAFKA_PASSWORD) {
+if (kafkaEnabled && (!process.env.KAFKA_USERNAME || !process.env.KAFKA_PASSWORD)) {
   throw new Error('KAFKA_USERNAME and KAFKA_PASSWORD are required');
 }
 
@@ -80,9 +81,9 @@ const saslConfig: SASLOptions = {
 
 const kafka = new Kafka({
   clientId: process.env.KAFKA_CLIENT_ID || 'qotes-server',
-  brokers: kafkaBrokers,
-  ssl: buildSslConfig(),
-  sasl: saslConfig,
+  brokers: kafkaEnabled ? kafkaBrokers : [],
+  ssl: kafkaEnabled ? buildSslConfig() : false,
+  ...(kafkaEnabled && { sasl: saslConfig }),
   retry: {
     retries: 10,
     initialRetryTime: 300,
@@ -93,6 +94,7 @@ const producer: Producer = kafka.producer();
 let isProducerConnected = false;
 
 const connectKafka = async (): Promise<void> => {
+  if (!kafkaEnabled) throw new Error('Kafka is disabled; set ENABLE_KAFKA=true to connect');
   if (!isProducerConnected) {
     await producer.connect();
     isProducerConnected = true;

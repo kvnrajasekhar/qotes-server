@@ -38,6 +38,15 @@ docker-compose.yml
 docker-compose.*.yml
 
 # Temporary files
+docs/operations/
+TASK_LOG.md
+.codex/
+.agents/
+.aws/
+knowledge_base/
+dev_docs/
+uploads/
+logs/
 tmp
 temp
 *.log

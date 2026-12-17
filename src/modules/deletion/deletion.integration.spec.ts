@@ -26,7 +26,7 @@ jest.mock('../notifications/notification.socket', () => ({ getIO: () => undefine
 const suite = process.env.TEST_MONGO_URI ? describe : describe.skip;
 suite('MongoDB deletion transactions and restart', () => {
   let db: Connection;
-  const database = 'qotes_phase4_test_' + randomUUID().replace(/-/g, '');
+  const database = 'qotes_deletion_test_' + randomUUID().replace(/-/g, '');
   const owner = new Types.ObjectId(), root = new Types.ObjectId(), child = new Types.ObjectId();
   const oldFlag = process.env.NOTIFICATIONS_ENABLED;
   const cache = { emitUserDeleted: () => {}, emitQuoteDeleted: () => {}, emitUserUpdated: () => {}, emitQuoteUpdated: () => {} };
@@ -34,16 +34,16 @@ suite('MongoDB deletion transactions and restart', () => {
   beforeAll(async () => {
     db = await createConnection(process.env.TEST_MONGO_URI!, { dbName: database, autoIndex: false, autoCreate: false, serverSelectionTimeoutMS: 5000 }).asPromise();
     const schemas = { DeletionJob: DeletionJobSchema, User: UserSchema, Quote: QuoteSchema, Reaction: ReactionSchema, ReactionToggle: ReactionToggleSchema, Comment: CommentSchema, Notification: NotificationSchema, CollectionItem: CollectionItemSchema, UserContentPreference: userContentPreferenceSchema, Report: reportSchema, ReportStats: reportStatsSchema, Follow: FollowSchema, Collection: CollectionSchema, Block: UserBlockSchema, Token: tokenSchema };
-    for (const [name, schema] of Object.entries(schemas)) {
-      const model = db.model(name, schema); await model.createCollection(); await model.createIndexes();
-    }
+    const models = Object.entries(schemas).map(([name, schema]) => db.model(name, schema));
+    await Promise.all(models.map(model => model.createCollection()));
+    await Promise.all(models.map(model => model.createIndexes()));
     await db.model('User').collection.insertOne({ _id: owner, username: 'fixture', stats: { quoteCount: 1 }, isBanned: false });
     await db.model('Quote').collection.insertMany([{ _id: root, creator: owner, text: 'Fixture original', reactions: { clap: 120 } }, { _id: child, parentQuoteId: root, isRequote: true, text: 'Echo' }]);
     await db.model('Reaction').collection.insertMany(Array.from({ length: 120 }, () => ({ _id: new Types.ObjectId(), quote: root, user: new Types.ObjectId(), type: 'clap' })));
-  }, 30000);
+  }, 180000);
   afterAll(async () => {
     if (oldFlag === undefined) delete process.env.NOTIFICATIONS_ENABLED; else process.env.NOTIFICATIONS_ENABLED = oldFlag;
-    try { if (db?.name === database && /^qotes_phase4_test_[a-f0-9]{32}$/.test(database)) await db.dropDatabase(); }
+    try { if (db?.name === database && /^qotes_deletion_test_[a-f0-9]{32}$/.test(database)) await db.dropDatabase(); }
     finally { await db?.close(); }
   });
   async function step(service = worker()) {

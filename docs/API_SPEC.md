@@ -2259,4 +2259,5 @@ scan-bound regressions. Optional `TEST_MONGO_URI` tests create/drop a uniquely n
 use a dedicated test replica set. `TEST_REDIS_URL` enables the existing isolated
 Redis checks. These fixtures and operation bounds do not establish production
 throughput or a supported capacity target; representative infrastructure benchmarks
-and recovery drills belong to Phase 5.
+and recovery drills belong to Phase 5. See the [Phase 5 local evidence and release
+runbook](PHASE5_RELEASE.md) for the isolated runner, measurement limits and release gates.
