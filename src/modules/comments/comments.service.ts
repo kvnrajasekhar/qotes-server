@@ -1,3 +1,4 @@
+import { deletionVisible } from '../quotes/deletion-visibility';
 import { VISIBLE_QUOTE } from '../quotes/quote-visibility';
 import {
   BadRequestException,
@@ -18,6 +19,7 @@ import { NOTIFICATION_TYPES, REFERENCE_TYPES } from '../notifications/notificati
 import {
   buildQuoteCursorQuery,
   decodeCursor,
+  encodeCursor,
   processPaginatedResults,
 } from '../../shared/utils/cursor.util';
 import { CursorPageDto } from '../../shared/validation/cursor-page.dto';
@@ -157,6 +159,129 @@ export class CommentsService {
         ...row,
         author: row.author?._id ? row.author : null,
         text: row.isDeleted ? null : row.text,
+      })),
+      pagination,
+    };
+  }
+
+  /** Profile replies include root comments and replies, with the same visibility as quote detail. */
+  async byUser(userId: string, { cursor, limit = 20 }: CursorPageDto, viewerId?: string) {
+    if (!isObjectIdOrHexString(userId)) throw new BadRequestException('Invalid user ID');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw new BadRequestException('Invalid reply page size');
+    const author = await this.users
+      .findOne({
+        _id: userId,
+        isBanned: { $ne: true },
+        deletionRequestedAt: { $exists: false },
+      })
+      .select(AUTHOR_FIELDS)
+      .lean();
+    if (!author) throw new NotFoundException('User not found');
+    if (viewerId) await this.safety.assertCanInteract(viewerId, userId);
+    const excluded = await this.safety.unavailableUserIds(viewerId);
+    type ReplyRow = Pick<
+      IComment,
+      | '_id'
+      | 'quote'
+      | 'text'
+      | 'parentComment'
+      | 'repliesCount'
+      | 'createdAt'
+      | 'isEdited'
+      | 'isDeleted'
+    > & { targetQuote: IQuote };
+    const visible: ReplyRow[] = [];
+    let next = cursor;
+    while (visible.length <= limit) {
+      const after = buildQuoteCursorQuery(next);
+      if (next) {
+        const decoded = decodeCursor(next);
+        if (!isObjectIdOrHexString(decoded._id))
+          throw new BadRequestException('Invalid reply cursor');
+        after.$or = [
+          { createdAt: { $lt: new Date(String(decoded.createdAt)) } },
+          {
+            createdAt: new Date(String(decoded.createdAt)),
+            _id: { $lt: new Types.ObjectId(String(decoded._id)) },
+          },
+        ];
+      }
+      const rows = await this.comments
+        .aggregate<ReplyRow>([
+          { $match: { author: new Types.ObjectId(userId), isDeleted: { $ne: true }, ...after } },
+          { $sort: { createdAt: -1, _id: -1 } },
+          {
+            $lookup: {
+              from: this.quotes.collection.name,
+              localField: 'quote',
+              foreignField: '_id',
+              as: 'targetQuote',
+            },
+          },
+          { $unwind: '$targetQuote' },
+          {
+            $match: {
+              'targetQuote.deletionRequestedAt': { $exists: false },
+              'targetQuote.isHiddenBySystem': { $ne: true },
+              'targetQuote.isHiddenByModerator': { $ne: true },
+              'targetQuote.creator': { $nin: excluded },
+            },
+          },
+          {
+            $lookup: {
+              from: this.users.collection.name,
+              localField: 'targetQuote.creator',
+              foreignField: '_id',
+              as: 'quoteOwner',
+            },
+          },
+          {
+            $match: {
+              'quoteOwner.0': { $exists: true },
+              'quoteOwner.deletionRequestedAt': { $exists: false },
+            },
+          },
+          { $limit: limit + 1 },
+          {
+            $project: {
+              _id: 1,
+              quote: 1,
+              text: 1,
+              parentComment: 1,
+              repliesCount: 1,
+              createdAt: 1,
+              isEdited: 1,
+              isDeleted: 1,
+              targetQuote: 1,
+            },
+          },
+        ])
+        .option({ maxTimeMS: 5000 });
+      const allowed = new Set(
+        (
+          await deletionVisible(
+            this.quotes.db,
+            rows.map(row => row.targetQuote)
+          )
+        ).map(row => String(row._id))
+      );
+      visible.push(...rows.filter(row => allowed.has(String(row.quote))));
+      if (rows.length <= limit) break;
+      const last = rows[rows.length - 1];
+      next = encodeCursor({ createdAt: last.createdAt, _id: String(last._id) });
+    }
+    const { data, pagination } = processPaginatedResults(visible, limit, ['createdAt', '_id']);
+    return {
+      comments: data.map(({ targetQuote: _quote, ...row }) => ({
+        ...row,
+        author: {
+          _id: author._id,
+          username: author.username,
+          firstName: author.firstName,
+          lastName: author.lastName,
+          avatarUrl: author.avatarUrl,
+        },
       })),
       pagination,
     };

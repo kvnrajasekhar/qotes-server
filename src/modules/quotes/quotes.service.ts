@@ -58,7 +58,7 @@ export class QuotesService {
     isHiddenBySystem?: boolean;
   }) {
     if (!isRequote && parentQuoteId != null) {
-      throw new BadRequestException('Only echoes can have a parent quote');
+      throw new BadRequestException('Only requotes can have a parent quote');
     }
     screenQuoteText(text);
     let events: INotification[] = [];
@@ -145,7 +145,7 @@ export class QuotesService {
             recipient: String(parent.creator),
             sender: creator,
             type: NOTIFICATION_TYPES.REQUOTE_QUOTE,
-            message: 'Someone echoed your quote',
+            message: 'Someone requoted your quote',
             referenceId: String(quote._id),
             referenceType: REFERENCE_TYPES.QUOTE,
             metadata: { originalQuoteId: parentQuoteId },

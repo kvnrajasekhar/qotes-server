@@ -68,7 +68,7 @@ export class CreateQuoteDto extends QuoteFieldsDto {
     name: 'echoParent',
     validator: {
       validate: (_value, { object }) => (object as CreateQuoteDto).isRequote === true,
-      defaultMessage: () => 'Only echoes can have a parent quote',
+      defaultMessage: () => 'Only requotes can have a parent quote',
     },
   })
   @IsMongoId()

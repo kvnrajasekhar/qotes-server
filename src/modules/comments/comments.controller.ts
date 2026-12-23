@@ -53,6 +53,16 @@ export class QuoteCommentsController {
 export class CommentsController {
   constructor(private readonly comments: CommentsService) {}
 
+  @Get('by-user/:userId')
+  @UseGuards(OptionalJwtAuthGuard)
+  byUser(
+    @Param('userId') userId: string,
+    @Query() page: CursorPageDto,
+    @Req() req: AuthenticatedRequest
+  ) {
+    return this.comments.byUser(userId, page, req.user?.userId);
+  }
+
   @Get(':id/replies')
   @UseGuards(OptionalJwtAuthGuard)
   replies(@Param('id') id: string, @Query() page: CursorPageDto, @Req() req: AuthenticatedRequest) {
