@@ -22,6 +22,7 @@ import { ReactionsService } from './modules/reactions/reactions.service';
 import { FeedsService } from './modules/feeds/feeds.service';
 import { SearchService } from './modules/search/search.service';
 import { CommentsService } from './modules/comments/comments.service';
+import { NotificationsService } from './modules/notifications/notifications.service';
 import { createApiValidationPipe } from './shared/validation/api-validation.pipe';
 import { HttpExceptionFilter } from './shared/filters/http-exception.filter';
 import { redis } from './shared/utils/redis.utils';
@@ -83,6 +84,8 @@ describe('AppModule route wiring', () => {
       'DELETE /preferences/not-interested/:id',
       'GET /notification',
       'GET /notification/unread-count',
+      'POST /notification/push-token',
+      'DELETE /notification/push-token',
       'POST /notification/read-all',
       'PATCH /notification/:id/read',
       'DELETE /notification/:id',
@@ -107,7 +110,7 @@ describe('AppModule route wiring', () => {
     ]));
     expect(Object.keys(connection.models)).toEqual(expect.arrayContaining([
       'User', 'Quote', 'Token', 'Follow', 'Collection', 'CollectionItem', 'Reaction', 'Comment',
-      'Notification', 'Block', 'UserContentPreference', 'Report', 'ReportStats',
+      'Notification', 'PushToken', 'Block', 'UserContentPreference', 'Report', 'ReportStats',
     ]));
     expect(connection.models.model).toBeUndefined();
   });
@@ -594,6 +597,61 @@ describe('AppModule route wiring', () => {
     } finally {
       [active, lookup, queue, decide, report].forEach(spy => spy.mockRestore());
       if (oldOwner === undefined) delete process.env.MODERATION_OWNER_ID; else process.env.MODERATION_OWNER_ID = oldOwner;
+    }
+  });
+
+  it('makes Idempotency-Key optional on reaction toggle and validates push-token endpoints', async () => {
+    const userId = '507f1f77bcf86cd799439011';
+    const auth = jest.spyOn(JwtAuthGuard.prototype, 'canActivate').mockImplementation(async (context: any) => {
+      context.switchToHttp().getRequest().user = { id: userId, userId };
+      return true;
+    });
+    const toggle = jest.spyOn(app.get(ReactionsService), 'toggleReaction').mockResolvedValue({ action: 'added' } as never);
+    const notifications = app.get(NotificationsService);
+    const register = jest.spyOn(notifications, 'registerPushToken').mockResolvedValue({ token: 'ExponentPushToken[123]', platform: 'android' });
+    const remove = jest.spyOn(notifications, 'removePushToken').mockResolvedValue({ removed: true });
+    jest.mocked(redis.eval).mockResolvedValue([1, 60000]);
+    try {
+      const base = await app.getUrl();
+      const withoutKey = await fetch(base + '/reaction/' + userId + '/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'clap' }),
+      });
+      expect(withoutKey.status).toBe(200);
+      expect(toggle).toHaveBeenCalledWith(userId, userId, 'clap', undefined);
+
+      const shortKey = await fetch(base + '/reaction/' + userId + '/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'short' },
+        body: JSON.stringify({ type: 'clap' }),
+      });
+      expect(shortKey.status).toBe(400);
+
+      const badPlatform = await fetch(base + '/notification/push-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'ExponentPushToken[123]', platform: 'web' }),
+      });
+      expect(badPlatform.status).toBe(400);
+
+      const goodRegister = await fetch(base + '/notification/push-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'ExponentPushToken[123]', platform: 'android' }),
+      });
+      expect(goodRegister.status).toBe(200);
+      expect(register).toHaveBeenCalledWith(userId, 'ExponentPushToken[123]', 'android');
+
+      const goodRemove = await fetch(base + '/notification/push-token', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'ExponentPushToken[123]' }),
+      });
+      expect(goodRemove.status).toBe(200);
+      expect(remove).toHaveBeenCalledWith(userId, 'ExponentPushToken[123]');
+    } finally {
+      [auth, toggle, register, remove].forEach(spy => spy.mockRestore());
     }
   });
 

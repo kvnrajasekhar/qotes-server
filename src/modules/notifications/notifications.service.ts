@@ -2,12 +2,13 @@ import Quote from '../../models/quote.model';
 import { deletionVisibleNotices } from './deletion-visibility';
 import Comment from '../../models/comment.model';
 import { unavailableUserIds } from '../safety/visibility.util';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { isObjectIdOrHexString, Model, FlattenMaps } from 'mongoose';
 
 import Notification, { INotification } from '../../models/notification.model';
-import { NOTIFICATION_CONFIG } from './notification.constants';
+import PushToken, { IPushToken, PushPlatform } from '../../models/pushToken.model';
+import { NOTIFICATION_CONFIG, NOTIFICATION_TYPES } from './notification.constants';
 import { getIO } from './notification.socket';
 import {
   buildQuoteCursorQuery,
@@ -35,11 +36,56 @@ interface GetNotificationsOptions {
   unreadOnly?: boolean;
 }
 
+const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
+const PUSH_ACTIVITY_TYPES = new Set([
+  NOTIFICATION_TYPES.LIKE_QUOTE,
+  NOTIFICATION_TYPES.COMMENT_QUOTE,
+  NOTIFICATION_TYPES.REPLY_COMMENT,
+  NOTIFICATION_TYPES.FOLLOW_USER,
+  NOTIFICATION_TYPES.REQUOTE_QUOTE,
+  NOTIFICATION_TYPES.MENTION_USER,
+]);
+const UNREGISTERED_PUSH_ERRORS = new Set([
+  'DeviceNotRegistered',
+  'messaging/registration-token-not-registered',
+]);
+
 @Injectable()
 export class NotificationsService {
   constructor(
-    @InjectModel(Notification.modelName) private notificationModel: Model<INotification>
+    @InjectModel(Notification.modelName) private notificationModel: Model<INotification>,
+    @Optional() @InjectModel(PushToken.modelName) private pushTokenModel?: Model<IPushToken>
   ) {}
+
+  private getPushTokenModel(): Model<IPushToken> {
+    return (
+      this.pushTokenModel ??
+      (this.notificationModel.db?.models?.[PushToken.modelName] as Model<IPushToken> | undefined) ??
+      PushToken
+    );
+  }
+
+  private extractId(value: unknown): string | undefined {
+    if (!value) return undefined;
+    if (typeof value === 'object' && '_id' in value && (value as { _id?: unknown })._id != null) {
+      return String((value as { _id: unknown })._id);
+    }
+    return String(value);
+  }
+
+  async registerPushToken(userId: string, token: string, platform: PushPlatform) {
+    const doc = await this.getPushTokenModel().findOneAndUpdate(
+      { token },
+      { $set: { user: userId, platform } },
+      { upsert: true, new: true, runValidators: true }
+    );
+    return { token: doc.token, platform: doc.platform };
+  }
+
+  async removePushToken(userId: string, token: string) {
+    const result = await this.getPushTokenModel().deleteOne({ user: userId, token });
+    return { removed: result.deletedCount > 0 };
+  }
 
   async createNotification({
     recipient,
@@ -72,8 +118,14 @@ export class NotificationsService {
 
   async sendRealtimeNotification(recipientId: string, notification: INotification) {
     try {
+      const senderId = this.extractId(notification.sender);
+      if (senderId && senderId === String(recipientId)) {
+        return false;
+      }
+
       const io = getIO();
-      if (!io) {
+      const dbState = this.notificationModel.db?.readyState;
+      if (!io && typeof dbState === 'number' && dbState !== 1) {
         console.warn('Socket.IO not initialized, skipping real-time delivery');
         return false;
       }
@@ -87,13 +139,119 @@ export class NotificationsService {
         return false;
       if (!(await deletionVisibleNotices(this.notificationModel.db, [notification])).length)
         return false;
-      io.to('user:' + recipientId).emit('notification.created', notification);
-      io.to('user:' + recipientId).emit('notification:new', notification);
-      await this.emitUnreadCount(recipientId);
-      return true;
+      if (io) {
+        io.to('user:' + recipientId).emit('notification.created', notification);
+        io.to('user:' + recipientId).emit('notification:new', notification);
+        await this.emitUnreadCount(recipientId);
+      }
+      void this.dispatchPushNotification(recipientId, notification);
+      return Boolean(io);
     } catch (error) {
       console.error('Error sending real-time notification:', error);
       return false;
+    }
+  }
+
+  async dispatchPushNotification(recipientId: string, notification: INotification) {
+    try {
+      if (!PUSH_ACTIVITY_TYPES.has(notification.type)) return;
+      const senderId = this.extractId(notification.sender);
+      if (senderId && senderId === String(recipientId)) return;
+
+      const pushModel = this.getPushTokenModel();
+      if (typeof pushModel.db?.readyState === 'number' && pushModel.db.readyState !== 1) return;
+
+      const tokens = await pushModel.find({ user: recipientId }).select('token').lean();
+      if (!tokens.length) return;
+
+      let senderUsername =
+        typeof notification.sender === 'object' &&
+        notification.sender !== null &&
+        'username' in notification.sender &&
+        typeof (notification.sender as { username?: unknown }).username === 'string'
+          ? (notification.sender as { username: string }).username
+          : undefined;
+      if (!senderUsername && senderId && this.notificationModel.db?.models?.User) {
+        const senderUser = (await this.notificationModel.db
+          .model('User')
+          .findById(senderId)
+          .select('username')
+          .lean()) as { username?: string } | null;
+        senderUsername = senderUser?.username;
+      }
+
+      const meta = (key: string): string | undefined => {
+        const raw =
+          notification.metadata instanceof Map
+            ? notification.metadata.get(key)
+            : (notification.metadata as Record<string, unknown> | undefined)?.[key];
+        return raw != null ? String(raw) : undefined;
+      };
+      const quoteId =
+        notification.referenceType === 'Quote' && notification.referenceId
+          ? String(notification.referenceId)
+          : meta('quoteId');
+      const originalQuoteId = meta('originalQuoteId');
+      const parentCommentId = meta('parentCommentId');
+      const data: Record<string, string> = {
+        notificationId: String(notification._id),
+        type: notification.type,
+        ...(senderId ? { senderId } : {}),
+        ...(senderUsername ? { senderUsername } : {}),
+        ...(notification.referenceId ? { referenceId: String(notification.referenceId) } : {}),
+        ...(notification.referenceType ? { referenceType: notification.referenceType } : {}),
+        ...(quoteId ? { quoteId } : {}),
+        ...(originalQuoteId ? { originalQuoteId } : {}),
+        ...(parentCommentId ? { parentCommentId } : {}),
+      };
+      const rawMessage = notification.message || 'You have a new notification';
+      const body =
+        senderUsername && rawMessage.startsWith('Someone ')
+          ? `${senderUsername} ${rawMessage.slice('Someone '.length)}`
+          : rawMessage;
+
+      const invalidTokens: string[] = [];
+      for (let i = 0; i < tokens.length; i += 100) {
+        const batch = tokens.slice(i, i + 100);
+        const messages = batch.map(({ token }) => ({
+          to: token,
+          sound: 'default',
+          title: 'Qotes',
+          body,
+          data,
+          channelId: 'default',
+        }));
+        const response = await fetch(EXPO_PUSH_URL, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Accept-Encoding': 'gzip, deflate',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(messages),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) {
+          console.error('Expo push request failed:', response.status);
+          continue;
+        }
+        const payload = (await response.json()) as {
+          data?: Array<{ status?: string; details?: { error?: string } }>;
+        };
+        const tickets = Array.isArray(payload?.data) ? payload.data : [];
+        tickets.forEach((ticket, idx) => {
+          const errCode = ticket?.details?.error;
+          if (ticket?.status === 'error' && errCode && UNREGISTERED_PUSH_ERRORS.has(errCode)) {
+            invalidTokens.push(batch[idx].token);
+          }
+        });
+      }
+
+      if (invalidTokens.length) {
+        await pushModel.deleteMany({ token: { $in: invalidTokens } });
+      }
+    } catch (error) {
+      console.error('Error dispatching push notification:', error);
     }
   }
 

@@ -41,7 +41,7 @@ export class ReactionsService {
     private readonly cache: CacheInvalidationService
   ) {}
 
-  async toggleReaction(userId: string, quoteId: string, type: string, idempotencyKey: string) {
+  async toggleReaction(userId: string, quoteId: string, type: string, idempotencyKey?: string) {
     if (!Types.ObjectId.isValid(userId)) {
       throw new BadRequestException('Invalid user ID');
     }
@@ -81,20 +81,22 @@ export class ReactionsService {
 
         await this.safety.assertCanInteract(userId, quote.creator?.toString(), session);
 
-        const prior = await this.toggleModel
-          .findOne({ user: userObjectId, quote: quoteObjectId, key: idempotencyKey })
-          .session(session)
-          .lean();
-        if (prior) {
-          if (prior.type !== type)
-            throw new ConflictException('Idempotency-Key was reused with a different reaction');
-          replay = prior.response;
-          return;
+        if (idempotencyKey) {
+          const prior = await this.toggleModel
+            .findOne({ user: userObjectId, quote: quoteObjectId, key: idempotencyKey })
+            .session(session)
+            .lean();
+          if (prior) {
+            if (prior.type !== type)
+              throw new ConflictException('Idempotency-Key was reused with a different reaction');
+            replay = prior.response;
+            return;
+          }
+          await this.toggleModel.create(
+            [{ user: userObjectId, quote: quoteObjectId, key: idempotencyKey, type, response: {} }],
+            { session }
+          );
         }
-        await this.toggleModel.create(
-          [{ user: userObjectId, quote: quoteObjectId, key: idempotencyKey, type, response: {} }],
-          { session }
-        );
 
         const existingReaction = await this.reactionModel
           .findOne({ quote: quoteObjectId, user: userObjectId })
@@ -189,14 +191,16 @@ export class ReactionsService {
           breakdown,
           total: Object.values(breakdown).reduce((sum, count) => sum + count, 0),
         };
-        await this.toggleModel.updateOne(
-          { user: userObjectId, quote: quoteObjectId, key: idempotencyKey },
-          { $set: { response: committedResponse } },
-          { session }
-        );
+        if (idempotencyKey) {
+          await this.toggleModel.updateOne(
+            { user: userObjectId, quote: quoteObjectId, key: idempotencyKey },
+            { $set: { response: committedResponse } },
+            { session }
+          );
+        }
       });
     } catch (error) {
-      if ((error as { code?: number })?.code === 11000) {
+      if (idempotencyKey && (error as { code?: number })?.code === 11000) {
         const prior = await this.toggleModel
           .findOne({ user: userObjectId, quote: quoteObjectId, key: idempotencyKey })
           .lean();

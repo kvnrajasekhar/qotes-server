@@ -170,6 +170,21 @@ describe("ReactionsService", () => {
     await expect(service.toggleReaction(userId, quoteId, "clap", "intent-key-06")).resolves.toEqual(response);
     expect(reactionModel.create).not.toHaveBeenCalled();
   });
+
+  it("toggles without an Idempotency-Key by skipping ReactionToggle lookup and persistence", async () => {
+    const { service, reactionModel, toggleModel } = createService();
+
+    await expect(service.toggleReaction(userId, quoteId, "clap")).resolves.toMatchObject({
+      action: "added",
+      userReaction: "clap",
+      total: 1,
+    });
+
+    expect(reactionModel.create).toHaveBeenCalledTimes(1);
+    expect(toggleModel.findOne).not.toHaveBeenCalled();
+    expect(toggleModel.create).not.toHaveBeenCalled();
+    expect(toggleModel.updateOne).not.toHaveBeenCalled();
+  });
 });
 
 

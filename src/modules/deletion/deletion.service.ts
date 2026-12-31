@@ -107,6 +107,9 @@ export class DeletionService {
         .select('avatarUrl')
         .lean();
       if (!user) throw new NotFoundException('User not found');
+      if (this.db.models?.PushToken) {
+        await this.db.model('PushToken').deleteMany({ user: userId }, { session });
+      }
       await this.enqueue('USER', userId, session, user.avatarUrl);
     });
     this.cache.emitUserDeleted(userId);

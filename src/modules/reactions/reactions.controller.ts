@@ -43,7 +43,10 @@ export class ReactionsController {
     if (!body || typeof body.type !== 'string') {
       throw new BadRequestException('Reaction type is required');
     }
-    if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+    if (
+      idempotencyKey !== undefined &&
+      (idempotencyKey.length < 8 || idempotencyKey.length > 128)
+    ) {
       throw new BadRequestException('Idempotency-Key must be 8 to 128 characters');
     }
 

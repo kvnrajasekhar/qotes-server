@@ -1,5 +1,10 @@
-import { NotificationsPageDto } from './notifications.dto';
 import {
+  NotificationsPageDto,
+  RegisterPushTokenDto,
+  RemovePushTokenDto,
+} from './notifications.dto';
+import {
+  Body,
   Controller,
   UseInterceptors,
   Get,
@@ -92,6 +97,43 @@ export class NotificationsController {
   @HttpCode(200)
   async markAllAsReadLegacy(@Request() req: AuthenticatedRequest) {
     return this.markAllAsRead(req);
+  }
+
+  @Post('push-token')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async registerPushToken(
+    @Request() req: AuthenticatedRequest,
+    @Body() body: RegisterPushTokenDto
+  ) {
+    const userId = req.user?.userId || req.user?.id;
+    const result = await this.notificationsService.registerPushToken(
+      userId,
+      body.token,
+      body.platform
+    );
+
+    return {
+      success: true,
+      statusCode: 200,
+      message: 'Push token registered successfully',
+      data: result,
+    };
+  }
+
+  @Delete('push-token')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async removePushToken(@Request() req: AuthenticatedRequest, @Body() body: RemovePushTokenDto) {
+    const userId = req.user?.userId || req.user?.id;
+    const result = await this.notificationsService.removePushToken(userId, body.token);
+
+    return {
+      success: true,
+      statusCode: 200,
+      message: 'Push token removed successfully',
+      data: result,
+    };
   }
 
   @Delete(':id')
